@@ -220,7 +220,7 @@ Windows 上 Bridge 在启动阶段把本进程加入专用 Job Object，之后�
 
 ## 提交前Pitch预处理；检测流程从分片开始
 
-透视配准阶段已移除，旧`perspective_registration_3d`块不再读取，不再输出对应的求解耗时；`homography_2d_to_3d`仍以3×3齐次矩阵表示仿射映射，底行为[0,0,1]。这不影响芯片外观裁剪等其他功能使用OpenCV的几何映射。
+`homography_2d_to_3d` 以 3×3 齐次矩阵表示仿射映射，底行为 `[0,0,1]`。
 
 `smartray_pitch_3d`现在只供调用侧预处理使用，检测端不读取，也不会在算法初始化时创建Pitch池。验证台在发送请求前按此块的`enabled_3d`开关矫正；上位机先调用独立`SmartRay.PitchCorrection.dll`，再调用Bridge。已由SDK矫正的数据直接提交，不要重复矫正。启用前至少确认：
 

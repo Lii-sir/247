@@ -129,17 +129,6 @@
         "enabled": true,
         "profile_path": "calibration/affine_initializer.json"
       },
-      "multiscale": {
-        "enabled": false,
-        "search_scale": 0.5,
-        "search_maxiter": 15,
-        "refine_maxiter": 10,
-        "search_maxfev": null,
-        "refine_maxfev": null,
-        "refine_window_ratio": 0.25
-      },
-      "maxfev": null,
-      "total_maxfev": null,
       "preview_scale": 0.5,
       "morphology_kernel_size": 3,
       "scale_delta": 0.02,
@@ -155,7 +144,7 @@
     }
   },
   "height_measurement_3d": {
-    "description": "使用ROI工具标定的2D引脚平台区域，经每片透视矩阵映射到3D拟合平台面；检测焊脚和引线相对平台/芯片平面的高度差",
+    "description": "使用ROI工具标定的2D引脚平台区域，经单片仿射矩阵映射到3D并拟合平台面；检测焊脚和引线相对平台/芯片平面的高度差",
     "thresholds": {
       "plane_min_valid_points": 100,
       "chip_min_valid_points": 100,
@@ -193,7 +182,6 @@
       "thin_solder_search_dilation_px": 6,
       "bond_measurement_erode_px": 1,
       "thin_solder_measurement_erode_px": 1,
-      "platform_local_ring_px": 24,
       "semantic_exclusion_dilation_px": 3
     }
   },

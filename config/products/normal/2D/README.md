@@ -4,7 +4,7 @@
 
 | 模块 | `thresholds` | `parameters` |
 | --- | --- | --- |
-| `common_2d` | YOLO 置信度与 NMS IoU、最小连通域面积、分割灰度阈值 | 圆搜索、检测裁剪、固定 ROI、竖向分割位置、YOLO 尺寸与执行设置 |
+| `common_2d` | YOLO 置信度与 NMS IoU、最小连通域面积 | 圆搜索、检测裁剪、固定 ROI、YOLO 尺寸与执行设置 |
 | `wire_bending_2d` | 最小合格覆盖率 | 引线和细线 ROI |
 | `silver_continuity_2d` | 扇区银浆像素数与覆盖率、扇区有效像素数、芯片面积、可见扇区比例下限 | 检测类别、外扩长度、扇区数和遮挡膨胀量 |
 | `silver_overflow_2d` | 越界容差和最小越界面积 | 允许边界和银浆类别 |
@@ -31,9 +31,6 @@
 反向或重叠；没有命中区间会报配置错误，不会静默选择错误模型。当前示例中约
 1.0 选择 `chip_short`，约 1.5 选择 `chip_long`。
 
-`vertical_split.offset_radius` 控制实验脚本中的竖向分割线：
-`split_x = round(circle_x + offset_radius * radius + offset_px)`。ROI 工具保存时
-会更新 `common_2d.parameters` 和对应功能块的 `parameters`。
 ## 银浆允许边界：复用检测 ROI，四边按像素内缩
 
 Windows x64 可通过 `silver_scan.dll` 加速 `roi_inset` 矩形的银浆像素扫描。
@@ -143,7 +140,7 @@ CPU组先从已有可用范围划分，后一个池从剩余范围选择；启�
 
 `silver_*`与`public_2d_geometry_*`保留在原结果字段中，变为子进程计算口径；`public_2d_geometry_work_ms`是本片逐实例累计工作，不代表独立实例线程池。整个2D响应时间仍以`request_pipeline_ms`为准。修改后重新初始化，在另一台用同样输入预热后比较整板与2D响应中位/长尾，并复核银浆、轮廓、编号及OK/NG。尚未验证真实节拍，不承诺固定提升。
 
-`postprocess_workers`、`silver_workers`、`gpu_workers`当前项目均配置15；前两者是父进程准备/汇总和边界准备线程，重后处理由上述CPU进程执行。统一板级检测为每个GPU工作线程加载独立YOLO与EfficientAD资源；增加父线程配置时仍需满足3D配置中的`worker_budget`。独立2D/3D旧接口目前只支持一个GPU工作线程。
+`postprocess_workers`、`silver_workers`、`gpu_workers` 分别配置为 4、2、2。前两项控制主进程的准备、汇总和边界准备，重后处理由上述 CPU 进程执行。统一板级检测为每个 GPU 工作线程加载独立 YOLO 与 EfficientAD 资源。调整各池大小时，按 3D 配置的 `worker_budget` 校验。独立 2D 入口使用一个 GPU 工作线程。
 
 统一板级流程的公开实例几何使用3D配置中的`common_3d.parameters.threading.instance_workers`（1为串行），通过独立字典快照提交任务，只读共享掩码，父线程按原顺序收集。`public_2d_geometry_ms`是阶段墙钟，`public_2d_geometry_work_ms`是各实例工作耗时之和；`total_detect_ms`现在包含公开几何生成，完整请求仍可参考`request_pipeline_ms`。
 

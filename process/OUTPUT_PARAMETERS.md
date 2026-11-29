@@ -510,7 +510,6 @@ ROI 汇总复用实例测量的 ROI 分配与像素数；若掩码清理失败�
 | `joint_queue_ms/joint_phase_ms`                         | 联合任务 CPU 排队/执行                  |
 | `coarse_registration_ms`                                | 粗配准                                  |
 | `affine_registration_ms`                                | 动态仿射优化                            |
-| `perspective_registration_ms`                           | 透视优化                                |
 | `mask_alignment_ms`                                     | 各实例掩码对齐                          |
 | `height_measurement_ms`                                 | 参考面与引线、焊点高度测量              |
 | `height_fit_platform_plane_ms/height_fit_chip_plane_ms` | 平台/芯片平面拟合                       |

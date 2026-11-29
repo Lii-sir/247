@@ -56,10 +56,9 @@ Bridge DTO 说明通用响应、2D/联合3D结果、银浆回退、测高坐标�
 
 ## 银浆允许边界：模板标定 → SIFT 映射 → 查看黄色边界
 
-银浆溢出现在使用 `config/products/normal/2D/calibration/silver_boundary.json` 中的预标定多边形。
+启用模板模式后，银浆溢出可以使用 `config/products/normal/2D/calibration/silver_boundary.json` 中的标定多边形。
 SIFT 匹配的是模板与当前图像的特征点，得到 Homography 后映射人工标定的边界顶点；
-不会从当前银浆 mask 或芯片框自动生成允许边界。初始标定点为空，未安装真实标定时
-诊断为 `not_configured / is_ok=null`，不会回退为芯片外扩或判 OK。
+边界顶点由标定人员绘制。缺少标定点时返回 `not_configured / is_ok=null`。
 
 **1. 用现有 HTML 查看器标定。** 在项目根目录运行：
 
@@ -282,7 +281,7 @@ HTML 中展开“配准、参考平面与阶段耗时”可查看选中片的 2D
 | 芯片外观 | `efficientad_chip_rectify_ms`, `efficientad_preprocess_ms`, `efficientad_forward_enqueue_ms`, `efficientad_cuda_after_ms`, `efficientad_score_and_response_ms` |
 | 银浆边界 | `silver_prepare_phase_ms`, `silver_boundary_build_ms`, `silver_template_read_decode_ms`, `silver_template_hash_ms`, `silver_template_sift_ms`, `silver_target_sift_ms`, `silver_flann_match_ms`, `silver_ransac_ms` |
 | 银浆检测 | `silver_overflow_measure_ms`, `silver_continuity_measure_ms` |
-| 联合 3D | `coarse_registration_ms`, `affine_registration_ms`, `perspective_registration_ms`, `mask_alignment_ms`, `height_measurement_ms` |
+| 联合 3D | `coarse_registration_ms`, `affine_registration_ms`, `mask_alignment_ms`, `height_measurement_ms` |
 | 高度子步骤 | `height_fit_platform_plane_ms`, `height_fit_chip_plane_ms`, `height_wire_regions_ms`, `height_solder_ms` |
 | 协议输出，仅日志 | `response_json_encode_ms`, `response_write_lock_wait_ms`, `response_pipe_write_ms` |
 

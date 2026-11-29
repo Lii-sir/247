@@ -3,7 +3,10 @@ src/
 .dotnet/
 visualization/output/
 visualization/smoke-run/
-echo "__pycache__/" >> .gitignore
+__pycache__/
+*.pyc
+*.pyo
+/config/models/best.pt
 *.zip
 .ai-memory/
 *.cmd

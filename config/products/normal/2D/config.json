@@ -7,9 +7,6 @@
   "common_2d": {
     "description": "2D通用参数：圆定位、检测裁剪、YOLO推理和基础掩码处理",
     "thresholds": {
-      "vertical_split": {
-        "platform_threshold": 50
-      },
       "mask": {
         "min_component_area": 300
       },
@@ -56,10 +53,6 @@
             2460
           ]
         ]
-      },
-      "vertical_split": {
-        "offset_radius": -3.44464,
-        "offset_px": 0.0
       },
       "yolo": {
         "imgsz": 640,

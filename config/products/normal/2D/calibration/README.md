@@ -1,8 +1,7 @@
 # 银浆边界标定文件
 
-`silver_boundary.json` 初始点集为空，不能作为生产标定。不会填入示例坐标或按 YOLO
-芯片框自动生成边界。请使用 `visualization/calibrate_silver_boundary.py` 在现有查看器中
-标定标准图，再通过 `--apply` 安装真实点集及对应模板图。
+此目录的 `silver_boundary.json` 和模板图用于可选的 `polygon` 标定模式。`normal` 的正式配置使用 `roi_inset`。
+需要重新标定模板时，使用 `visualization/calibrate_silver_boundary.py` 在查看器中标定标准图，再通过 `--apply` 安装点集和模板图。
 
 边界顶点须有序、无自交，定义“允许银浆存在”的区域。SIFT 特征点是用来估计
 模板到当前图像变换的辅助点，不等同于这些业务边界顶点。

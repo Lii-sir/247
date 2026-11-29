@@ -1,6 +1,5 @@
 {
   "config_2d": "products/normal/2D/config.json",
   "config_3d": "products/normal/3D/config.json",
-  "config_inspection": "products/normal/inspection.json",
-  "model_directory": "models"
+  "config_inspection": "products/normal/inspection.json"
 }

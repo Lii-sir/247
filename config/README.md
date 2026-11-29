@@ -1,6 +1,7 @@
 # Bridge 配置
 
-默认入口 [`config.json`](config.json) 指向 [`normal`](products/normal/config.json) 型号。
+默认入口 [`config.json`](config.json) 引用 `normal` 的 2D、3D 和检测策略文件。
+验证台可通过 [型号入口](products/normal/config.json) 加载同一套配置。
 每个型号目录包含以下配置。
 
 - `2D/config.json` 保存圆定位、ROI、YOLO 和各项 2D 算法的参数。
