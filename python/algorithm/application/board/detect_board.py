@@ -410,9 +410,11 @@ class DetectBoard(JointGeometry):
             crop, crop_box, circle, roi_boxes = timed_call("roi_prepare_ms", self._stream_crop, image)
             crop = timed_call("roi_copy_ms", crop.copy)
             circle_crop_ms = self.elapsed_ms(circle_start)
-            registration_mask = None
+            registration_mask = gray_image = None
             if self.height_order != ():
-                registration_mask = timed_call("platform_mask_2d_ms", platform_mask_2d, image, self.registration_config)
+                gray_image = timed_call("cache_gray_image_ms", cv2.cvtColor, image, cv2.COLOR_BGR2GRAY)
+                registration_mask = timed_call("platform_mask_2d_ms", platform_mask_2d,
+                    image, self.registration_config, gray_image=gray_image)
         except Exception:
             image = None
             if owner is not None:
@@ -420,7 +422,7 @@ class DetectBoard(JointGeometry):
             raise
         return dict(start=start, board_id=board_id, piece_id=piece_id,
                     image=image, crop=crop, crop_box=crop_box, circle=circle,
-                    roi_boxes=roi_boxes, registration_mask=registration_mask,
+                    roi_boxes=roi_boxes, registration_mask=registration_mask, gray_image=gray_image,
                     read_decode_ms=read_decode_ms, circle_crop_ms=circle_crop_ms, image_owner=owner,
                     threshold=req.get("threshold"), gray_lock=threading.Lock())
 

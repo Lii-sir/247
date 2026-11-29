@@ -307,33 +307,43 @@ def measure_overflow(
         distances[offset:stop] = boundary.signed_distance(
             np.column_stack((xs[offset:stop], ys[offset:stop]))
         )
+    outside_values = distances > EPSILON
     outside = np.zeros(mask.shape, dtype=bool)
-    outside[ys, xs] = distances > EPSILON
-    candidates = np.zeros(mask.shape, dtype=np.uint8)
-    candidates[ys, xs] = distances > settings.tolerance_px + EPSILON
-    count, labels, stats, _ = cv2.connectedComponentsWithStats(candidates, 8)
-    accepted = np.zeros(count, dtype=bool)
-    maximum = np.zeros(count, dtype=np.float64)
-    if len(ys):
-        np.maximum.at(maximum, labels[ys, xs], np.maximum(distances, 0))
+    outside[ys, xs] = outside_values
+    above_tolerance = distances > settings.tolerance_px + EPSILON
+    candidate_x, candidate_y = xs[above_tolerance], ys[above_tolerance]
+    defects = np.zeros(mask.shape, dtype=bool)
     regions: list[dict[str, Any]] = []
-    for label in range(1, count):
-        x, y, width, height, area = map(int, stats[label])
-        if area >= settings.min_area_px:
-            accepted[label] = True
-            regions.append(
-                {
-                    "area_px": area,
-                    "box_xyxy": [x, y, x + width, y + height],
-                    "max_outside_distance_px": float(maximum[label]),
-                }
-            )
-    defects = accepted[labels]
+    if candidate_x.size:
+        # Keep the full-image 2x2 CCL scan alignment and region ordering while
+        # labeling only the extent containing above-tolerance silver pixels.
+        left = int(candidate_x.min()) // 2 * 2
+        top = int(candidate_y.min()) // 2 * 2
+        right, bottom = int(candidate_x.max()) + 1, int(candidate_y.max()) + 1
+        candidates = np.zeros((bottom - top, right - left), dtype=np.uint8)
+        local_x, local_y = candidate_x - left, candidate_y - top
+        candidates[local_y, local_x] = 1
+        count, labels, stats, _ = cv2.connectedComponentsWithStats(candidates, 8)
+        accepted = np.zeros(count, dtype=bool)
+        maximum = np.zeros(count, dtype=np.float64)
+        np.maximum.at(maximum, labels[local_y, local_x], distances[above_tolerance])
+        for label in range(1, count):
+            x, y, width, height, area = map(int, stats[label])
+            if area >= settings.min_area_px:
+                accepted[label] = True
+                regions.append(
+                    {
+                        "area_px": area,
+                        "box_xyxy": [x + left, y + top, x + width + left, y + height + top],
+                        "max_outside_distance_px": float(maximum[label]),
+                    }
+                )
+        defects[top:bottom, left:right] = accepted[labels]
     return OverflowMeasurement(
         int(silver_area),
-        int(outside.sum()),
-        int(candidates.sum()),
-        int(defects.sum()),
+        int(outside_values.sum()),
+        int(candidate_x.size),
+        sum(region["area_px"] for region in regions),
         float(np.maximum(distances, 0).max()) if len(xs) else 0.0,
         regions,
         mask.copy(),

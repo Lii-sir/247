@@ -29,10 +29,20 @@ def measure_chip_alignment(
         if str(instance.get("class_name", "")).casefold() != "chip":
             continue
         mask = np.asarray(instance.get("mask"), dtype=np.uint8)
-        if mask.ndim != 2 or cv2.countNonZero(mask) < min_area:
+        if mask.ndim != 2:
             continue
         binary = mask if mask.dtype == np.uint8 else (mask > 0).astype(np.uint8)
-        x, y, box_width, box_height = cv2.boundingRect(binary)
+        bounds = instance.get("_mask_bbox")
+        mask_area = instance.get("_mask_area_px")
+        if mask_area is None:
+            counted = binary
+            if bounds is not None:
+                x, y, box_width, box_height = bounds
+                counted = binary[y:y + box_height, x:x + box_width]
+            mask_area = int(cv2.countNonZero(counted))
+        if mask_area < min_area:
+            continue
+        x, y, box_width, box_height = cv2.boundingRect(binary) if bounds is None else bounds
         contours, _ = cv2.findContours(
             binary[y:y + box_height, x:x + box_width],
             cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE, offset=(x, y))
@@ -56,7 +66,6 @@ def measure_chip_alignment(
         corners[:, 0] += ox
         corners[:, 1] += oy
         rectangle_area = float(width * height)
-        mask_area = int(cv2.countNonZero(binary))
         result = {
             "instance_id": int(instance.get("instance_id", 0)),
             "class_name": "chip",

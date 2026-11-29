@@ -56,12 +56,16 @@ class RegistrationConfig:
         _validate_box(self.search_2d_scaled, "registration.search_2d_scaled")
 
 
-def platform_mask_2d(image: np.ndarray, config: RegistrationConfig) -> np.ndarray:
+def platform_mask_2d(image: np.ndarray, config: RegistrationConfig, *,
+                     gray_image: np.ndarray | None = None) -> np.ndarray:
     if image.ndim != 3 or image.shape[2] != 3:
         raise ValueError("2D registration image must be a BGR image")
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    if gray_image is None:
+        gray_image = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    elif gray_image.shape != image.shape[:2] or gray_image.dtype != np.uint8:
+        raise ValueError("2D registration grayscale must match the BGR image shape and uint8 dtype")
     small = cv2.resize(
-        gray,
+        gray_image,
         None,
         fx=config.scale,
         fy=config.scale,

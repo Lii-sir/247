@@ -182,10 +182,10 @@ def rectified_chip_crop(
     return crop, ratio, correction, corners, matrix
 
 
-def _chip_contour_points(mask: np.ndarray, offset: Sequence[int]) -> np.ndarray:
+def _chip_contour_points(mask: np.ndarray, offset: Sequence[int], *, bounds=None) -> np.ndarray:
     source = np.asarray(mask)
     binary = source if source.dtype == np.uint8 else (source > 0).astype(np.uint8)
-    x, y, width, height = cv2.boundingRect(binary)
+    x, y, width, height = cv2.boundingRect(binary) if bounds is None else bounds
     if not width or not height:
         raise _InvalidChipGeometry("insufficient_contour_points", "chip mask has fewer than three contour points")
     contours, _ = cv2.findContours(
@@ -536,7 +536,8 @@ class ChipAnomalyInspector:
         for instance in chips:
             note("efficientad_chip_begin", instance_id=instance.get("instance_id"), cuda_sync=cuda_sync_enabled())
             try:
-                points = timed_call("efficientad_chip_contour_ms", _chip_contour_points, instance["mask"], crop_box[:2])
+                points = timed_call("efficientad_chip_contour_ms", _chip_contour_points,
+                    instance["mask"], crop_box[:2], bounds=instance.get("_mask_bbox"))
                 crop, ratio, correction, corners, matrix = timed_call(
                     "efficientad_chip_rectify_ms", rectified_chip_crop,
                     image, points, self.config["padding_ratio"], self.config["max_rotation_deg"],
