@@ -160,9 +160,13 @@ C# 方法和字段不增加。`SolderMeasurements[].Mask3DLocal` 是实际内缩
 
 正式YOLO批量转换产生的`uint8、0/255`掩码携带内部规范化标记，跨进程保留；映射直接读取原数组，省去再次比较、类型转换及乘255。thin拆分产生的端部掩码、测高前已转为0/255的清理掩码也复用规范输入。兼容入口未标记的掩码仍执行`>0`二值化，不能仅凭`uint8`类型跳过转换（它也可能是0/1或灰度掩码）。标记不出现在公开检测结果中，无需配置。
 
+通过像素一致性验证的 OpenCV 5.0.0 AVX2 后端为同片同尺寸、同裁剪原点的实例复用一张最近邻逆映射坐标表。每个实例只在投影包围框内取样并提取轮廓，仍返回完整单片尺寸的掩码给测高。其他后端和独立裁剪后的引线测量掩码使用原有映射，保留各自的最近邻半像素取整规则。
+
 测高核心抽取为无模型的JointGeometry，旧同步和新子进程共用同一方法。实例ID、顺序、thin一次分段、参考面、P95代表点与边缘剔除、坐标转换保持。height_points_to_board仍仅执行一次；整板最终在主进程合并完整2D诊断，3D先完成不能提前给最终OK。
 
 板关闭/失败后真实进程任务结束前租约保留共享块；未开始准备的旧代工作跳过。重新初始化前排空旧工作，三组进程逆序关闭并恢复原CPU范围。任一组初始化失败清理之前已创建的组；进程异常明确失败，不静默回退。GPU助手按需导入Torch，CPU清理与3D worker不依赖Torch。
+
+Windows 上 Bridge 在启动阶段把本进程加入专用 Job Object，之后启动的工作进程继承该组。常规退出由 `release` 关闭缓存、进程池和模型。主进程异常退出时，Windows 随进程关闭 Job 句柄并终止该组剩余的工作进程。
 
 ### 核对运行状态
 
@@ -181,6 +185,7 @@ C# 方法和字段不增加。`SolderMeasurements[].Mask3DLocal` 是实际内缩
 |joint_measurement_result_transfer_ms / joint_measurement_log_relay_ms|结果返回与调度 / 父进程转发日志|
 |joint_measurement_process_roundtrip_ms|提交测高到父进程收到结果|
 |mask_alignment_ms / height_measurement_ms|原函数边界的子进程计算；instance等work字段是本进程局部累计工作|
+|mask_projection_table_ms|同片实例共用的逆映射坐标表构建时间，包含在mask_alignment_ms内|
 |joint_phase_ms|配准与映射测高两个计算阶段之和，不含队列与IPC|
 |joint_pipeline_ms|本片提交配准到完整测高结果就绪，包含两个队列、复制与IPC|
 

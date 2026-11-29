@@ -14,6 +14,34 @@ from algorithm.vision3d.alignment import registration
 
 
 class MaskMappingInputTests(unittest.TestCase):
+    def test_shared_projection_preserves_masks_and_geometry(self):
+        from algorithm.vision3d.measurement.joint_geometry import JointGeometry
+
+        if (cv2.__version__ != "5.0.0" or not cv2.useOptimized()
+                or "*AVX2" not in cv2.getCPUFeaturesLine().split()):
+            self.skipTest("shared sampling backend is not enabled")
+        geometry = JointGeometry()
+        crop = (11, 9, 94, 74)
+        target = (42, 61)
+        instances = []
+        for left, top, right, bottom in ((0, 0, 30, 24), (12, 11, 51, 36), (60, 50, 83, 65)):
+            mask = np.zeros((65, 83), np.uint8)
+            mask[top:bottom, left:right] = 255
+            mask.setflags(write=False)
+            instances.append({"mask": mask, "_mask_binary_255": True,
+                              "_mask_bbox": (left, top, right-left, bottom-top)})
+        for matrix in ([[.5, 0., .25], [0., .5, .25], [0., 0., 1.]],
+                       [[.85, -.04, -34.], [.05, .91, -24.], [0., 0., 1.]]):
+            registration_data = dict(scale=.5, tx=0., ty=0., homography_2d_to_3d=matrix)
+            expected = [geometry._align_instance(item, target, registration_data, crop) for item in instances]
+            with patch.object(cv2, "warpPerspective", wraps=cv2.warpPerspective) as warp:
+                actual = geometry._align_instances(instances, target, registration_data, crop)
+            self.assertEqual(warp.call_count, 1)
+            for a, b in zip(expected, actual):
+                np.testing.assert_array_equal(a["_mask_3d_array"], b["_mask_3d_array"])
+                self.assertEqual(a["mask_3d_local"], b["mask_3d_local"])
+                self.assertEqual(a["mask_2d"], b["mask_2d"])
+
     def test_normalized_readonly_masks_reuse_source_and_match_legacy_pixels(self):
         base = np.zeros((18, 30), np.uint8)
         base[3:14, 6:25] = 255

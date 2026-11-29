@@ -178,26 +178,26 @@ class Runner:
 
     def close(self, *, force=False):
         with self._state_lock:
-            try:
-                if self.client is not None:
-                    if force:
-                        self.client.close(force=True)
-                    else:
-                        self.client.close()
-            finally:
-                self.client = None
-                self.fingerprint = None
-                self._startup_threading = None
-                self._manual_boards.clear()
+            client, self.client = self.client, None
+            self.fingerprint = None
+            self._startup_threading = None
+            self._manual_boards.clear()
+        if client is not None:
+            if force:
+                client.close(force=True)
+            else:
+                client.close()
 
     def stop(self):
         with self._state_lock:
             self._stopping.set()
-            self.close(force=True)
             keys = list(self._pitch_triggers)
-        for key in keys:
-            self._fail_pitch_trigger(key, "验证台正在停止")
-        self._pitch.close()
+        try:
+            self.close()
+        finally:
+            for key in keys:
+                self._fail_pitch_trigger(key, "验证台正在停止")
+            self._pitch.close()
 
     def _ensure(self, request, progress, *, board_timeout_seconds=None):
         stamps = {p: [Path(p).stat().st_mtime_ns, Path(p).stat().st_size]

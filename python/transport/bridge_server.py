@@ -15,6 +15,7 @@ if str(PYTHON_ROOT) not in sys.path:
 
 from algorithm.runtime.timing import timing_context, timed_call, record_duration
 from algorithm.runtime.config import load_runtime_config
+from transport.windows_worker_job import protect_worker_lifetime
 
 
 def configure_native_threads():
@@ -575,15 +576,14 @@ class AlgorithmServer:
             return
         self._closed = True
         self._stop.set()
-        if self.pipeline is not None:
-            self.pipeline.close()
-        # CPU completions may still enqueue GPU jobs, which then enqueue CPU postprocessing.
-        # Drain request futures before closing either executor.
-        with self._pending_lock:
-            pending = list(self._pending)
-        if pending:
-            wait(pending)
         try:
+            if self.pipeline is not None:
+                self.pipeline.close()
+            # CPU completions can still enqueue GPU and postprocessing jobs.
+            with self._pending_lock:
+                pending = list(self._pending)
+            if pending:
+                wait(pending)
             for pool in {id(pool): pool for pool in (
                     self.gpu_pool, self.silver_pool, self.postprocess_pool,
                     self.registration_pool, self.joint_pool, self.cpu_pool) if pool is not None}.values():
@@ -650,5 +650,6 @@ class AlgorithmServer:
 
 
 if __name__ == "__main__":
+    protect_worker_lifetime()
     configure_native_threads()
     AlgorithmServer().run()

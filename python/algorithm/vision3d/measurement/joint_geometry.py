@@ -11,6 +11,7 @@ from algorithm.vision3d.measurement.height_measurement import (HeightConfig, dil
 from algorithm.vision3d.measurement.height_references import (chip_region, platform_region, reference_chips,
                                                             resolve_references)
 from algorithm.vision3d.alignment.registration import align_crop_mask_to_depth
+from algorithm.vision3d.alignment.mask_projection import CropMaskProjection
 from transport.depth_input import depth_coordinate_space
 from algorithm.execution.instance_tasks import InstanceTasks
 from algorithm.runtime.defect_plan import (
@@ -79,10 +80,29 @@ class JointGeometry:
         return self.finalize_joint_piece(result, entry)
 
     def _align_instances(self, instances, depth_shape, registration, crop_box=None):
+        instances = list(instances)
+        crop = tuple(crop_box or self.crop_roi)
+        supported_shapes = [item["mask"].shape for item in instances if self._projection_bounds(item) is not None]
+        projection = None
+        if len(supported_shapes) >= 2 and supported_shapes.count(supported_shapes[0]) >= 2:
+            projection = timed_call("mask_projection_table_ms", CropMaskProjection.make,
+                                    supported_shapes[0], crop, depth_shape, registration)
         return self._instance_tasks.map(
-            lambda item: self._align_instance(item, depth_shape, registration, crop_box),
+            lambda item: self._align_instance(item, depth_shape, registration, crop, projection),
             instances, timing_stage="instance_alignment_work_ms",
         )
+
+    @staticmethod
+    def _projection_bounds(instance):
+        mask = instance.get("mask")
+        bounds = instance.get("_mask_bbox")
+        if (instance.get("_mask_binary_255") is not True or bounds is None
+                or not isinstance(mask, np.ndarray) or mask.ndim != 2 or mask.dtype != np.uint8):
+            return None
+        left, top, width, height = bounds
+        if 0 <= left < left + width <= mask.shape[1] and 0 <= top < top + height <= mask.shape[0]:
+            return bounds
+        return None
 
     def _align_instance(
         self,
@@ -90,17 +110,26 @@ class JointGeometry:
         depth_shape: tuple[int, int],
         registration: Dict[str, Any],
         crop_box: Sequence[int] | None = None,
+        projection: CropMaskProjection | None = None,
     ) -> Dict[str, Any]:
         crop_mask = instance["mask"]
         crop_box = tuple(crop_box or self.crop_roi)
-        aligned = self._joint_ops.align_crop_mask_to_depth(
-            crop_mask, crop_box, depth_shape, registration,
-            binary_255=instance.get("_mask_binary_255") is True,
-        )
+        bounds = self._projection_bounds(instance) if projection is not None else None
+        if bounds is not None and crop_mask.shape == projection.source_shape:
+            aligned, window, offset = projection.warp(crop_mask, bounds)
+            mask_3d = aligned[window]
+        else:
+            aligned = self._joint_ops.align_crop_mask_to_depth(
+                crop_mask, crop_box, depth_shape, registration,
+                binary_255=instance.get("_mask_binary_255") is True,
+            )
+            mask_3d, offset = aligned, (0, 0)
+        if not mask_3d.size:
+            mask_3d, offset = aligned, (0, 0)
         return {
             **instance,
             "mask_2d": component_geometry(instance, crop_box[:2], epsilon=2.0, geometry=self._joint_ops._mask_geometry),
-            "mask_3d_local": self._joint_ops._mask_geometry(aligned, offset=(0, 0), epsilon=1.0),
+            "mask_3d_local": self._joint_ops._mask_geometry(mask_3d, offset=offset, epsilon=1.0),
             "_mask_2d_array": crop_mask,
             "_mask_3d_array": aligned,
         }

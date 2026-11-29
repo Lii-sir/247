@@ -145,8 +145,8 @@ class ProtocolClient:
                     self.process.kill()
                 else:
                     try:
-                        self.request({"cmd": "release"}, 10)
-                        self.process.wait(timeout=3)
+                        self.request({"cmd": "release"}, 3)
+                        self.process.wait(timeout=2)
                     except (OSError, RuntimeError, TimeoutError, subprocess.TimeoutExpired):
                         if self.process.poll() is None:
                             self.process.kill()

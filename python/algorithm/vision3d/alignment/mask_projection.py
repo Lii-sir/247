@@ -1,0 +1,61 @@
+"""Share exact nearest-neighbor sampling across masks in the same 2D crop."""
+from dataclasses import dataclass
+
+import cv2
+import numpy as np
+
+
+@dataclass(frozen=True)
+class CropMaskProjection:
+    source_shape: tuple[int, int]
+    transform: np.ndarray
+    source_x: np.ndarray
+    source_y: np.ndarray
+
+    @classmethod
+    def make(cls, source_shape, crop_box, depth_shape, registration):
+        if (cv2.__version__ != "5.0.0" or not cv2.useOptimized()
+                or "*AVX2" not in cv2.getCPUFeaturesLine().split()):
+            return None
+        height, width = source_shape
+        if min(*source_shape, *depth_shape) <= 0 or max(*source_shape, *depth_shape) >= 32767:
+            return None
+        matrix = np.asarray(registration.get("homography_2d_to_3d"), dtype=np.float64)
+        if (matrix.shape != (3, 3) or not np.isfinite(matrix).all()
+                or not np.array_equal(matrix[2], [0., 0., 1.])
+                or abs(np.linalg.det(matrix[:2, :2])) < 1e-12):
+            return None
+
+        # Fit both integer coordinates in an exactly representable float32 pixel.
+        # Warping this one-channel image preserves OpenCV's sampling and rounding.
+        shift = (width - 1).bit_length()
+        stride = 1 << shift
+        if height * stride > 2**24:
+            return None
+        offset_x, offset_y = crop_box[:2]
+        transform = matrix @ np.array([[1., 0., offset_x], [0., 1., offset_y], [0., 0., 1.]])
+        encoded = np.arange(height, dtype=np.float32)[:, None] * stride + np.arange(width, dtype=np.float32)
+        sampled = cv2.warpPerspective(encoded, transform, depth_shape[::-1], flags=cv2.INTER_NEAREST,
+                                      borderMode=cv2.BORDER_CONSTANT, borderValue=-1).astype(np.int32)
+        source_x = (sampled & (stride - 1)).astype(np.int16)
+        source_y = (sampled >> shift).astype(np.int16)
+        source_x.setflags(write=False)
+        source_y.setflags(write=False)
+        return cls(source_shape, transform, source_x, source_y)
+
+    def warp(self, mask, bounds):
+        """Return the full depth mask and the window containing its projected pixels."""
+        left, top, width, height = bounds
+        right, bottom = left + width, top + height
+        corners = np.array([[x - .5, y - .5, 1.] for x in (left, right) for y in (top, bottom)])
+        projected = corners @ self.transform[:2].T
+        canvas = np.zeros(self.source_x.shape, dtype=np.uint8)
+        # Include the nearest-neighbor half-pixel halo and rounding at its edges.
+        target_size = canvas.shape[::-1]
+        x0, y0 = np.clip(np.floor(projected.min(axis=0)) - 2, 0, target_size).astype(int)
+        x1, y1 = np.clip(np.ceil(projected.max(axis=0)) + 3, 0, target_size).astype(int)
+        window = np.s_[y0:y1, x0:x1]
+        x, y = self.source_x[window], self.source_y[window]
+        inside = (left <= x) & (x < right) & (top <= y) & (y < bottom)
+        canvas[window][inside] = mask[y[inside], x[inside]]
+        return canvas, window, (int(x0), int(y0))

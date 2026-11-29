@@ -82,6 +82,47 @@ for line in sys.stdin:
         self.assertEqual(Path(client.process.args[0]).name.casefold(),'python.exe')
         self.assertTrue(client.request({'cmd':'ping'},5)['ok'])
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows job object integration')
+    def test_bridge_job_terminates_workers_on_normal_and_forced_exit(self):
+        import _winapi
+        self.worker.write_text(f'''import json, os, subprocess, sys
+sys.path.insert(0, {str(ROOT / 'python')!r})
+from transport.windows_worker_job import protect_worker_lifetime
+protect_worker_lifetime()
+for line in sys.stdin:
+    req = json.loads(line)
+    if req['cmd'] == 'spawn':
+        child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+    print(json.dumps(dict(ok=True, request_id=req['request_id'], child=child.pid, service=os.getpid())), flush=True)
+    if req['cmd'] == 'release':
+        break
+''', encoding='utf-8')
+        terminate_access = _winapi.SYNCHRONIZE | 0x0001  # PROCESS_TERMINATE
+        for mode in ('normal', 'force', 'abrupt'):
+            with self.subTest(mode=mode):
+                client = self.client()
+                pids = client.request({'cmd': 'spawn'}, 5)
+                child = _winapi.OpenProcess(terminate_access, False, pids['child'])
+                try:
+                    if mode == 'abrupt':
+                        service = _winapi.OpenProcess(terminate_access, False, pids['service'])
+                        try:
+                            _winapi.TerminateProcess(service, 1)
+                            self.assertEqual(_winapi.WaitForSingleObject(service, 5000), _winapi.WAIT_OBJECT_0)
+                        finally:
+                            _winapi.CloseHandle(service)
+                    else:
+                        client.close(force=mode == 'force')
+                    self.assertEqual(_winapi.WaitForSingleObject(child, 5000), _winapi.WAIT_OBJECT_0)
+                    if mode == 'normal':
+                        self.assertEqual(client.process.returncode, 0)
+                finally:
+                    if _winapi.WaitForSingleObject(child, 0) != _winapi.WAIT_OBJECT_0:
+                        _winapi.TerminateProcess(child, 1)
+                    _winapi.CloseHandle(child)
+
     def test_http_stop_interrupts_active_job_before_executor_join(self):
         server=lab.Server(0,self.root/'active-server')
         client=self.client();server.runner.client=client
