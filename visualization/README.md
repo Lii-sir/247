@@ -2,6 +2,20 @@
 
 仿射单片/整批并发及优化开关实验：见 [Windows跨机器完整测试流程](AFFINE_CROSS_MACHINE_TESTING.md)，使用不加载模型的`benchmark_affine.py`。
 
+## 逐片检测数学流程图
+
+打开 [检测数学与数据依赖图谱](detection-math-flow.html)，查看“2D 逐个提交、Pitch 每产出一片立即提交 3D”的完整数据路径。自包含 HTML 支持离线打开、节点公式与源码位置、关键路径示意、优化候选筛选和打印。
+
+四张图分别展开总流程、2D、Pitch、配准测高；46 个节点说明当前计算顺序、坐标转换、参考面和 P95 的精确定义。保持机台“完整 2D 优先于 3D，开始 3D 时 2D 已完成”的约束；不提前交接。已落地普通 wire 清理复用、芯片归属局部统计、平面拟合稳定早停和银浆 CCL 统计复用，其他未验证设想单独标记。
+
+重新生成：
+
+```powershell
+& .\.venv\Scripts\python.exe -B .\visualization\build_detection_math_flow.py
+```
+
+生成器读取当前配置并校验 Python/C# 源码锚点；若本地存在 `output/math-flow-audit/probe.json`，会把实现前的隔离原型数据与哈希嵌入页面。时序模拟在完成全部 2D 后启动 Pitch / 3D，对比逐片异步提交与回调阻塞反例；全部使用示意服务时间，不是机台性能预测。本次正式实现与包含 IPC 的真实请求测试另见页面证据区。
+
 
 ## 2D / 3D 配准叠加展示
 
