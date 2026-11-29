@@ -61,6 +61,7 @@ from algorithm.vision3d.measurement.joint_geometry import JointGeometry
 from algorithm.application.board.board_results import join_piece_diagnostics
 from algorithm.application.defect_checks import silver_check, wire_bending_result
 from algorithm.vision2d.segmentation_instances import extract_instances
+from algorithm.vision2d.wire_preparation import remember_wire_cleaning
 from algorithm.runtime.defect_plan import (
     CHECKS_2D, defect_orders, evaluate_in_order, failed_check, require_configured_checks, unrun_checks,
 )
@@ -1059,6 +1060,7 @@ class DetectBoard(JointGeometry):
             cleaned, mask_offset = _geometry.clean_mask_crop(
                 mask, min_area=self.min_component_area, kernel_size=5, bounds=instance.get("_mask_bbox")
             )
+            remember_wire_cleaning(instance, mask, cleaned, mask_offset, self.min_component_area, 5)
             bending = _geometry.measure_wire_bending(
                 cleaned, roi_boxes, min_ratio=self.rectangle_ratio_threshold,
                 mask_offset=mask_offset, output_offset=offset,

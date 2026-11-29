@@ -493,7 +493,10 @@ def _fit_plane_points(
         )
         median = np.median(residual[keep])
         mad = np.median(np.abs(residual[keep] - median))
-        keep = np.abs(residual - median) <= max(50.0, 4.4478 * mad)
+        next_keep = np.abs(residual - median) <= max(50.0, 4.4478 * mad)
+        if np.array_equal(next_keep, keep):
+            break
+        keep = next_keep
     if np.count_nonzero(keep) < config.plane_min_valid_points:
         raise ValueError(f"{name} plane fit retained too few pixels")
     plane = {

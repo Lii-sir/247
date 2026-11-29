@@ -1,12 +1,14 @@
 """Model-free public instance geometry shared by direct calls and CPU workers."""
 import cv2
 import numpy as np
+from algorithm.vision2d.wire_preparation import WIRE_CLEAN_FIELDS, cached_wire_cleaning
 
 PUBLIC_INSTANCE_FIELDS = ("instance_id", "class_id", "class_name", "confidence", "rectangle", "rectangle_ratio",
                           "bending_2d", "chip_alignment", "chip_anomaly_2d", "is_ok")
 
 
-def share_instances(instances, inputs, *, arrays=None, cache_keys=None, cache_prefix=None):
+def share_instances(instances, inputs, *, arrays=None, cache_keys=None, cache_prefix=None,
+                    include_wire_cleaned=False):
     """Whitelist public metadata and share pixels, never pickle their Tensor base."""
     arrays, records = dict(arrays or {}), []
     cache_keys = dict(cache_keys or {})
@@ -29,6 +31,14 @@ def share_instances(instances, inputs, *, arrays=None, cache_keys=None, cache_pr
                 record["empty_mask"] = [list(mask.shape), mask.dtype.str]
         else:
             record["mask_value"] = mask
+        cleaned = cached_wire_cleaning(instance, mask) if include_wire_cleaned else None
+        if cleaned is not None:
+            name = f"wire_clean_{index}"
+            arrays[name] = cleaned[0]
+            if cache_prefix is not None:
+                cache_keys[name] = (*cache_prefix, "wire_clean", index)
+            record["wire_clean_key"] = name
+            record["fields"].update((key, instance[key]) for key in WIRE_CLEAN_FIELDS)
         records.append(record)
     return inputs.prepare_named(arrays, cache_keys), records
 

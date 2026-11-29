@@ -22,6 +22,7 @@ from algorithm.runtime.defect_plan import (
 from algorithm.runtime.timing import timed_call
 from algorithm.vision2d import defect_geometry as _geometry
 from algorithm.vision2d.instance_geometry import component_geometry, mask_geometry as _mask_geometry
+from algorithm.vision2d.wire_preparation import cached_wire_cleaning
 
 
 class JointGeometry:
@@ -208,7 +209,7 @@ class JointGeometry:
         if self.height_config.reference_mode == "roi_overlap" and instances:
             prepare_thin()
             region = platform_region(crop_box, platform_diagnostics["boxes_2d"])
-            chip_regions = {chip["instance_id"]: chip_region(chip["_mask_2d_array"], chip.get("_mask_bbox"))
+            chip_regions = {chip["instance_id"]: chip_region(chip["_mask_2d_array"], chip.get("_mask_bbox"), compact=True)
                             for chip in chips}
             routes = {}
             if height_order is None or WIRE_HEIGHT in height_order:
@@ -577,9 +578,13 @@ class JointGeometry:
                                  else wire["_mask_2d_array"], dtype=np.uint8)
         # Clean the complete instance within its bbox, preserving morphology
         # halo. The 2D bending/presence ROIs never filter or clip height pixels.
-        cleaned, local_offset = self._joint_ops._geometry.clean_mask_crop(
-            source_mask, min_area=self.min_component_area, kernel_size=5,
-            bounds=wire.get("_mask_bbox") if class_name == "wire" else None)
+        cached = cached_wire_cleaning(wire, source_mask, parameters=(self.min_component_area, 5))
+        if cached is None:
+            cleaned, local_offset = self._joint_ops._geometry.clean_mask_crop(
+                source_mask, min_area=self.min_component_area, kernel_size=5,
+                bounds=wire.get("_mask_bbox") if class_name == "wire" else None)
+        else:
+            cleaned, local_offset = cached
         full_offset = np.asarray(crop_box[:2], dtype=np.int32) + local_offset
         bending = wire.get("bending_2d")
         if not isinstance(bending, dict):

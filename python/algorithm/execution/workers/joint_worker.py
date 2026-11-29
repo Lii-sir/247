@@ -49,6 +49,9 @@ def run(payload):
                         item["mask"] = np.empty(tuple(shape), dtype=np.dtype(dtype))
                     else:
                         item["mask"] = record.get("mask_value")
+                    if "wire_clean_key" in record:
+                        item["_wire_cleaned_mask"] = arrays[record["wire_clean_key"]]
+                        item["_wire_clean_source"] = item["mask"]
                     instances.append(item)
                 _runtime.height_config = HeightConfig.from_dict(payload["height_config"])
                 _runtime.min_component_area = payload["min_component_area"]

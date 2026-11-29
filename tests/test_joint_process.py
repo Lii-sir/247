@@ -83,6 +83,32 @@ class JointProcessTests(unittest.TestCase):
         params.update(overrides)
         return self.service.submit_piece(**params)
 
+    def test_wire_cleaned_patch_crosses_process_boundary_and_is_not_cleaned_again(self):
+        from algorithm.application.board.detect_board import DetectBoard
+        self.config=replace(self.config,reference_mode='roi_overlap')
+        for item in self.entry['instances']:
+            if item['class_name']=='wire':
+                item['_mask_binary_255']=True
+                item['_mask_bbox']=cv2.boundingRect(item['mask'])
+        detector=DetectBoard.__new__(DetectBoard)
+        detector.min_component_area=4;detector.rectangle_ratio_threshold=.75
+        detector._measure_2d_wire_instances(self.entry['instances'],self.entry['roi_boxes'],self.entry['crop_box'])
+        wire=next(item for item in self.entry['instances'] if item['class_name']=='wire')
+        self.assertIn('_wire_cleaned_mask',wire)
+        result=self.submit().result(15)
+        geometry=JointGeometry(1)
+        try:
+            geometry.height_config=self.config;geometry.min_component_area=4
+            legacy=dict(self.entry,instances=[{k:v for k,v in item.items() if not k.startswith('_wire_clean')}
+                                              for item in self.entry['instances']])
+            expected=geometry.measure_registered_piece(1,legacy,self.depth,dict(piece_id=1,y1=11,y2=191),
+                                                       self.registration,dict(applied=True))
+        finally:geometry._instance_tasks.close()
+        worker=result.pop('joint_measurement_worker')
+        self.assertFalse(worker['torch_loaded'])
+        self.assertEqual(result,expected)
+        self.assertTrue(any(isinstance(key,tuple) and 'wire_clean' in key for key in self.inputs._blocks))
+
     def test_height_groups_submit_one_batch_per_class_and_reference(self):
         geometry = JointGeometry(instance_workers=2)
         self.addCleanup(geometry._instance_tasks.close)

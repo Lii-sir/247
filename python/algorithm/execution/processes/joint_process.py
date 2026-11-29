@@ -18,7 +18,7 @@ class JointMeasurementProcesses(RegistrationProcesses):
             from algorithm.vision2d.instance_geometry import share_instances
             arrays, instances = share_instances(
                 entry["instances"], inputs, arrays=dict(depth=depth), cache_keys=dict(depth="depth"),
-                cache_prefix=("instance_mask", piece_id))
+                cache_prefix=("instance_mask", piece_id), include_wire_cleaned=True)
             return dict(arrays=arrays, instances=instances, piece_id=piece_id, piece=dict(piece),
                 registration=registration, correction=correction, height_config=asdict(height_config),
                 min_component_area=min_component_area, crop_roi=tuple(crop_roi), wire_rois=list(wire_rois),

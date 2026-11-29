@@ -535,15 +535,22 @@ def _measure_chip_component(
     *,
     compact_masks: bool = False,
     component_origin: tuple[int, int] = (0, 0),
+    component_bounds: tuple[int, int, int, int] | None = None,
+    component_area_px: int | None = None,
 ) -> dict[str, Any]:
     height, width = chip_union.shape
-    ys, xs = np.nonzero(component)
     ox, oy = component_origin
-    xs, ys = xs + ox, ys + oy
-    if len(xs) == 0:
-        raise ValueError(f"chip component {chip_index} has no pixels")
-    x1, x2 = int(xs.min()), int(xs.max()) + 1
-    y1, y2 = int(ys.min()), int(ys.max()) + 1
+    if component_bounds is None:
+        ys, xs = np.nonzero(component)
+        xs, ys = xs + ox, ys + oy
+        if len(xs) == 0:
+            raise ValueError(f"chip component {chip_index} has no pixels")
+        x1, x2 = int(xs.min()), int(xs.max()) + 1
+        y1, y2 = int(ys.min()), int(ys.max()) + 1
+    else:
+        # The caller already owns exact CCL stats for this tight component.
+        x1, y1, box_width, box_height = component_bounds
+        x2, y2 = x1 + box_width, y1 + box_height
     distance = settings.outward_length_px
     outer_x1, outer_x2 = max(0, x1 - distance), min(width, x2 + distance)
     outer_y1, outer_y2 = max(0, y1 - distance), min(height, y2 + distance)
@@ -647,7 +654,7 @@ def _measure_chip_component(
     return {
         **masks,
         "center_xy": center,
-        "chip_area_px": int(component.sum()),
+        "chip_area_px": int(component.sum()) if component_area_px is None else int(component_area_px),
         "bbox_xyxy": [x1, y1, x2, y2],
         "outer_bbox_xyxy": [outer_x1, outer_y1, outer_x2, outer_y2],
         "ring_area_px": int(local_ring.sum()),
@@ -699,6 +706,8 @@ def measure_continuity(
                 len(components) + 1,
                 compact_masks=True,
                 component_origin=(x, y),
+                component_bounds=(x, y, width, height),
+                component_area_px=area,
             )
         )
     if not components:
