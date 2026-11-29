@@ -117,25 +117,35 @@ class HeightConfig:
             raise ValueError("height_3d maximum height thresholds must be positive")
 
 
-def fit_platform_plane(
-    depth: np.ndarray,
-    config: HeightConfig,
-    roi_mask: np.ndarray,
-    exclude_mask: np.ndarray | None = None,
-) -> Dict[str, Any]:
-    """Fit only inside perspective-mapped platform ROIs, excluding YOLO masks."""
+def platform_samples(depth, config, roi_mask, exclude_mask=None):
+    """Select reference pixels once for the platform diagnostic and fit."""
     if np.asarray(roi_mask).shape != depth.shape:
         raise ValueError("platform roi_mask must have the same shape as depth")
-    valid = (np.asarray(roi_mask) > 0) & _valid_depth(depth, config)
+    roi = np.asarray(roi_mask) > 0
+    valid = roi & _valid_depth(depth, config)
     excluded_count = 0
     if exclude_mask is not None:
         if np.asarray(exclude_mask).shape != depth.shape:
             raise ValueError("exclude_mask must have the same shape as depth")
         excluded_count = int(np.count_nonzero(valid & (exclude_mask > 0)))
         valid &= exclude_mask == 0
+    return valid, int(np.count_nonzero(roi_mask)), excluded_count
+
+
+def fit_platform_plane(
+    depth: np.ndarray,
+    config: HeightConfig,
+    roi_mask: np.ndarray,
+    exclude_mask: np.ndarray | None = None,
+    *, samples=None,
+) -> Dict[str, Any]:
+    """Fit only inside perspective-mapped platform ROIs, excluding YOLO masks."""
+    if samples is None:
+        samples = platform_samples(depth, config, roi_mask, exclude_mask)
+    valid, roi_area, excluded_count = samples
     ys, xs = np.nonzero(valid)
     plane = _fit_plane_points(depth, xs, ys, config, "wire_platform")
-    plane.update(roi_area_px=int(np.count_nonzero(roi_mask)),
+    plane.update(roi_area_px=roi_area,
                  excluded_pixel_count=excluded_count, candidate_points=int(len(xs)))
     return plane
 
@@ -184,22 +194,25 @@ def fit_chip_plane(
     chip_mask: np.ndarray,
     config: HeightConfig,
     exclude_mask: np.ndarray | None = None,
+    *, bounds=None,
 ) -> Dict[str, Any] | None:
     """Fit the chip top plane from the aligned chip segmentation mask."""
     source = np.broadcast_to(chip_mask, depth.shape)
     binary = source if source.dtype == np.uint8 else (source > 0).astype(np.uint8)
+    x, y, width, height = cv2.boundingRect(binary) if bounds is None else bounds
+    region = np.s_[y:y + height, x:x + width]
     exclusion = None
     if exclude_mask is not None:
         exclusion = np.asarray(exclude_mask)
-        if exclusion.shape != depth.shape:
+        if exclusion.shape == depth.shape:
+            exclusion = exclusion[region]
+        elif bounds is None or exclusion.shape != (height, width):
             raise ValueError("exclude_mask must have the same shape as depth")
-    x, y, width, height = cv2.boundingRect(binary)
     if width * height < config.chip_min_valid_points:
         return None
-    region = np.s_[y:y + height, x:x + width]
     mask = (binary[region] > 0) & _valid_depth(depth[region], config)
     if exclusion is not None:
-        mask &= exclusion[region] == 0
+        mask &= exclusion == 0
     ys, xs = np.nonzero(mask)
     if len(xs) < config.chip_min_valid_points:
         return None
@@ -252,11 +265,14 @@ def fit_local_platform_plane(
 def split_thin_mask(
     mask: np.ndarray,
     end_ratio: float,
+    *, bounds=None,
 ) -> tuple[np.ndarray, list[np.ndarray]]:
     """Split the first/last principal-axis percentage into solder masks."""
-    binary = np.asarray(mask) > 0
-    ys, xs = np.nonzero(binary)
-    empty = np.zeros(binary.shape, dtype=np.uint8)
+    mask = np.asarray(mask)
+    x, y, w, h = bounds if bounds is not None else (0, 0, mask.shape[1], mask.shape[0])
+    ys, xs = np.nonzero(mask[y:y+h, x:x+w] > 0)
+    ys, xs = ys + y, xs + x
+    empty = np.zeros(mask.shape, dtype=np.uint8)
     if len(xs) < 3:
         return empty, []
     points = np.column_stack((xs, ys)).astype(np.float64)
@@ -307,13 +323,13 @@ def erode_wire_mask_in_place(mask: np.ndarray, radius_px: int) -> np.ndarray:
     return mask
 
 
-def erode_measurement_mask_crop(mask: np.ndarray, radius_px: int) -> tuple[np.ndarray, tuple[int, int]]:
+def erode_measurement_mask_crop(mask: np.ndarray, radius_px: int, *, bounds=None) -> tuple[np.ndarray, tuple[int, int]]:
     """Return an eroded uint8 bbox and its piece offset, leaving shared masks intact."""
     if radius_px == 0:
         return mask, (0, 0)
     if radius_px < 0:
         raise ValueError("measurement erosion radius must be non-negative")
-    x, y, width, height = cv2.boundingRect(mask)
+    x, y, width, height = cv2.boundingRect(mask) if bounds is None else bounds
     if width == 0 or min(width, height) <= 2 * radius_px:
         return np.zeros((1, 1), dtype=np.uint8), (x, y)
     # cv2.erode returns a fresh local array; no full-depth mask copy or paste.
@@ -322,13 +338,13 @@ def erode_measurement_mask_crop(mask: np.ndarray, radius_px: int) -> tuple[np.nd
     return eroded, (x, y)
 
 
-def _mask_points(mask, mask_offset):
+def _mask_points(mask, mask_offset, bounds=None):
     source = np.asarray(mask)
     if source.dtype == np.uint8:
         # Warp output is uint8. Find its bounds in OpenCV, then enumerate only
         # the local region instead of allocating/scanning a full-depth boolean
         # mask per wire. Row-major point order is preserved, including ties.
-        left, top, width, height = cv2.boundingRect(source)
+        left, top, width, height = cv2.boundingRect(source) if bounds is None else bounds
         ys, xs = np.nonzero(source[top:top+height, left:left+width])
         ys, xs = ys + top, xs + left
     else:
@@ -379,13 +395,15 @@ def measure_mask_height(
     }
 
 
-def measure_mask_heights(depth, regions, plane, config, reference, max_height_mm, *, reference_height_mm=None):
+def measure_mask_heights(depth, regions, plane, config, reference, max_height_mm, *,
+                         reference_height_mm=None, bounds=None):
     """Gather and reduce one sparse set of samples with a separate P95 for each mask."""
     results = [_invalid_height(reference) for _ in regions]
     if not regions or (plane is None and reference_height_mm is None):
         return results
 
-    points = [_mask_points(mask, offset) for mask, offset in regions]
+    bounds = [None] * len(regions) if bounds is None else bounds
+    points = [_mask_points(mask, offset, box) for (mask, offset), box in zip(regions, bounds, strict=True)]
     rows = np.repeat(np.arange(len(regions)), [len(xs) for _, xs in points])
     ys = np.concatenate([ys for ys, _ in points])
     xs = np.concatenate([xs for _, xs in points])

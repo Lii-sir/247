@@ -7,7 +7,9 @@ import cv2
 import numpy as np
 from algorithm.vision3d.measurement.height_measurement import (HeightConfig, dilate_mask, erode_wire_mask_in_place,
     erode_measurement_mask_crop, fit_chip_plane, fit_local_platform_plane, fit_platform_plane,
-    height_points_to_board, map_platform_rois, measure_mask_height, measure_mask_heights, split_thin_mask)
+    height_points_to_board, map_platform_rois, measure_mask_height, measure_mask_heights,
+    platform_samples, split_thin_mask)
+from algorithm.vision3d.measurement.mask_coverage import MaskCoverage
 from algorithm.vision3d.measurement.height_references import (chip_region, platform_region, reference_chips,
                                                             resolve_references)
 from algorithm.vision3d.alignment.registration import align_crop_mask_to_depth
@@ -153,9 +155,17 @@ class JointGeometry:
         other semantic masks are excluded.
         """
         crop_box = tuple(crop_box or self.crop_roi)
-        semantic_exclusion = timed_call("height_semantic_exclusion_ms", self._semantic_exclusion_mask, instances, depth.shape)
+        chips = [item for item in instances if item["class_name"].lower() == "chip"]
+        coverage = timed_call("height_mask_coverage_ms", MaskCoverage, instances, depth.shape) if chips else None
+        if coverage is None:
+            semantic_exclusion = timed_call("height_semantic_exclusion_ms", self._semantic_exclusion_mask,
+                                            instances, depth.shape)
+        else:
+            semantic_exclusion = timed_call("height_semantic_exclusion_ms", coverage.platform_exclusion,
+                                            self.height_config.semantic_exclusion_dilation_px)
         platform_plane = None
         roi_mask = None
+        samples = None
         platform_diagnostics: Dict[str, Any] = {
             "status": "not_configured", "error": "platform_roi_offsets is empty",
             "boxes_2d": [], "polygons_3d_local": [],
@@ -175,11 +185,12 @@ class JointGeometry:
                     circle, self.height_config.platform_roi_offsets,
                     registration, depth.shape,
                 )
-                sampling_mask = (roi_mask > 0) & (semantic_exclusion == 0)
-                sampling_mask &= ~np.isin(depth, self.height_config.invalid_values)
+                samples = timed_call("height_platform_samples_ms", platform_samples,
+                                     depth, self.height_config, roi_mask, semantic_exclusion)
+                sampling_mask, roi_area, _ = samples
                 platform_diagnostics.update(
                     boxes_2d=boxes, polygons_3d_local=polygons,
-                    roi_area_px=int(np.count_nonzero(roi_mask)),
+                    roi_area_px=roi_area,
                     candidate_points=int(np.count_nonzero(sampling_mask)),
                     sampling_mask_3d_local=self._joint_ops._mask_geometry(
                         sampling_mask, offset=(0, 0), epsilon=0.0
@@ -187,7 +198,6 @@ class JointGeometry:
                 )
         except ValueError as exc:
             platform_diagnostics.update(status="invalid", error=str(exc))
-        chips = [item for item in instances if item["class_name"].lower() == "chip"]
         chip_planes = {}
 
         @cache
@@ -215,7 +225,7 @@ class JointGeometry:
                     if height_order is None or check in height_order:
                         routes[item["instance_id"], endpoint] = ids
             needed = {chip_id for ids in routes.values() for chip_id in (ids or ())}
-            chip_planes.update(self._fit_chip_planes(depth, [c for c in chips if c["instance_id"] in needed], instances))
+            chip_planes.update(self._fit_chip_planes(depth, [c for c in chips if c["instance_id"] in needed], coverage))
 
         if roi_mask is not None:
             if routes is not None and () not in routes.values():
@@ -223,7 +233,7 @@ class JointGeometry:
             else:
                 try:
                     platform_plane = timed_call("height_fit_platform_plane_ms", self._joint_ops.fit_platform_plane,
-                        depth, self.height_config, roi_mask, exclude_mask=semantic_exclusion)
+                        depth, self.height_config, roi_mask, exclude_mask=semantic_exclusion, samples=samples)
                     platform_diagnostics.update(status="ok", error=None)
                 except ValueError as exc:
                     platform_diagnostics.update(status="invalid", error=str(exc))
@@ -265,7 +275,7 @@ class JointGeometry:
         if height_order is None:
             if routes is None:
                 timed_call("height_prepare_chip_regions_ms", self._prepare_chip_regions, chips)
-                chip_planes.update(self._fit_chip_planes(depth, chips, instances))
+                chip_planes.update(self._fit_chip_planes(depth, chips, coverage))
             wire_measurements = measure_wires()
             solder_measurements = measure_solders(self._solder_jobs(instances))
             measurements = wire_measurements + solder_measurements
@@ -279,7 +289,7 @@ class JointGeometry:
                 else:
                     jobs = solder_groups()[name]
                     if routes is None and name == CHIP_SOLDER_HEIGHT and jobs:
-                        chip_planes.update(self._fit_chip_planes(depth, chips, instances))
+                        chip_planes.update(self._fit_chip_planes(depth, chips, coverage))
                     measured = measure_solders(jobs)
                 if name == WIRE_HEIGHT:
                     wire_measurements.extend(measured)
@@ -335,15 +345,22 @@ class JointGeometry:
             },
         }
 
-    def _fit_chip_planes(self, depth, chips, instances):
+    def _fit_chip_planes(self, depth, chips, coverage):
         planes = {}
         for chip in chips:
             chip_id = chip["instance_id"]
-            # Exclude the other masks, including any overlap with this chip.
-            exclusion = self._semantic_exclusion_mask(instances, depth.shape, skip_instance_id=chip_id)
+            mask = chip["_mask_3d_array"]
+            bounds = self._measurement_bounds(chip.get("mask_3d_local"))
+            if bounds is None:
+                bounds = cv2.boundingRect(mask)
+            if not bounds[2] or not bounds[3]:
+                planes[chip_id] = None
+                continue
             try:
+                exclusion = timed_call("height_chip_exclusion_ms", coverage.chip_exclusion,
+                    chip_id, bounds, self.height_config.semantic_exclusion_dilation_px)
                 planes[chip_id] = timed_call("height_fit_chip_plane_ms", self._joint_ops.fit_chip_plane,
-                    depth, chip["_mask_3d_array"], self.height_config, exclude_mask=exclusion)
+                    depth, mask, self.height_config, exclude_mask=exclusion, bounds=bounds)
             except ValueError:
                 planes[chip_id] = None
         return planes
@@ -422,7 +439,9 @@ class JointGeometry:
         # Solder masks may alias instance masks: erode only an independent bbox.
         erode_px = (self.height_config.bond_measurement_erode_px
                     if endpoint == "bond" else self.height_config.thin_solder_measurement_erode_px)
-        measurement_mask, measurement_offset = self._joint_ops.erode_measurement_mask_crop(mask_3d, erode_px)
+        bounds = self._measurement_bounds(instance.get("mask_3d_local")) if endpoint == "bond" else None
+        measurement_mask, measurement_offset = self._joint_ops.erode_measurement_mask_crop(
+            mask_3d, erode_px, bounds=bounds)
         if references is None:
             chip, inside = self._matching_chip({"_mask_2d_array": mask_2d}, chips)
             if chip is not None and inside:
@@ -472,7 +491,8 @@ class JointGeometry:
         for wire in wires:
             if wire["class_name"].lower() == "thin":
                 middle, endpoints = self._joint_ops.split_thin_mask(
-                    wire["_mask_2d_array"], self.height_config.thin_solder_end_ratio)
+                    wire["_mask_2d_array"], self.height_config.thin_solder_end_ratio,
+                    bounds=wire.get("_mask_bbox"))
                 wire["_thin_wire_mask_2d"] = middle
                 wire["_thin_solder_masks_2d"] = endpoints
 
@@ -518,6 +538,8 @@ class JointGeometry:
             reference = references[instance["instance_id"], part]
             prepared = [function(job) for job in batch]
             regions = [(mask, offset) for _, mask, offset in prepared]
+            bounds = [self._measurement_bounds(result.get("mask_3d_local"), offset)
+                      for result, _, offset in prepared]
             settings = self.height_config
             if part == "wire":
                 limit = settings.max_wire_platform_height_mm
@@ -525,7 +547,7 @@ class JointGeometry:
                 limit = settings.max_solder_chip_height_mm if reference.name == "chip" else settings.max_solder_platform_height_mm
             heights = timed_call("height_batch_ms", measure_mask_heights,
                 depth, regions, reference.plane, settings, reference.name, limit,
-                reference_height_mm=reference.fixed_height_mm)
+                reference_height_mm=reference.fixed_height_mm, bounds=bounds)
             for (result, _, _), height in zip(prepared, heights):
                 if reference.chip_id is not None:
                     height["reference_instance_id"] = reference.chip_id
@@ -539,6 +561,16 @@ class JointGeometry:
                 results[index] = result
         return results
 
+    @staticmethod
+    def _measurement_bounds(geometry, offset=(0, 0)):
+        box = (geometry or {}).get("bounding_box")
+        if box is None:
+            return None
+        if not len(box):
+            return 0, 0, 0, 0
+        left, top, right, bottom = box
+        return left - offset[0], top - offset[1], right - left, bottom - top
+
     def _measure_wire_region(self, depth, wire, registration, platform_plane, crop_box, *, references=None):
         class_name = wire["class_name"].lower()
         source_mask = np.asarray(wire["_thin_wire_mask_2d"] if class_name == "thin"
@@ -546,7 +578,8 @@ class JointGeometry:
         # Clean the complete instance within its bbox, preserving morphology
         # halo. The 2D bending/presence ROIs never filter or clip height pixels.
         cleaned, local_offset = self._joint_ops._geometry.clean_mask_crop(
-            source_mask, min_area=self.min_component_area, kernel_size=5)
+            source_mask, min_area=self.min_component_area, kernel_size=5,
+            bounds=wire.get("_mask_bbox") if class_name == "wire" else None)
         full_offset = np.asarray(crop_box[:2], dtype=np.int32) + local_offset
         bending = wire.get("bending_2d")
         if not isinstance(bending, dict):

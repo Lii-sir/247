@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 from algorithm.vision3d.measurement import height_measurement as height
 from algorithm.vision3d.measurement._height_percentile_native import select_depth_samples
 from algorithm.vision3d.measurement.height_percentile import pick_height_samples
+from algorithm.vision3d.measurement.mask_coverage import MaskCoverage
 
 
 def reference_local_plane(depth, target_mask, exclude_mask, config):
@@ -58,6 +59,37 @@ class LocalHeightTests(unittest.TestCase):
         self.config = height.HeightConfig(plane_min_valid_points=10, chip_min_valid_points=10,
                                           platform_local_ring_px=12)
 
+    def test_chip_exclusion_reuses_coverage_with_overlaps_and_neighbors(self):
+        shape = (12, 16)
+        instances = []
+        for instance_id, (left, top, right, bottom) in (
+                (7, (0, 2, 7, 9)), (3, (4, 4, 6, 6)), (9, (7, 0, 8, 12)), (7, (9, 4, 14, 7))):
+            mask = np.zeros(shape, np.uint8)
+            mask[top:bottom, left:right] = 255
+            instances.append(dict(instance_id=instance_id, _mask_3d_array=mask,
+                                  mask_3d_local={"bounding_box": [left, top, right, bottom]}))
+        coverage = MaskCoverage(instances, shape)
+        overall = np.maximum.reduce([item["_mask_3d_array"] for item in instances])
+        other = np.maximum.reduce([item["_mask_3d_array"] for item in instances if item["instance_id"] != 7])
+        for radius in (0, 1, 3, 30):
+            np.testing.assert_array_equal(coverage.platform_exclusion(radius), height.dilate_mask(overall, radius))
+            for x, y, w, h in ((0, 2, 7, 7), (9, 4, 5, 3)):
+                expected = height.dilate_mask(other, radius)[y:y+h, x:x+w]
+                np.testing.assert_array_equal(coverage.chip_exclusion(7, (x, y, w, h), radius), expected)
+
+    def test_cached_platform_samples_and_cropped_chip_exclusion_match_full_fit(self):
+        roi = np.zeros(self.depth.shape, np.uint8)
+        roi[3:110, 19:170] = 255
+        samples = height.platform_samples(self.depth, self.config, roi, self.excluded)
+        expected_mask = (roi > 0) & (self.excluded == 0) & height._valid_depth(self.depth, self.config)
+        np.testing.assert_array_equal(samples[0], expected_mask)
+        self.assertEqual(height.fit_platform_plane(self.depth, self.config, roi, self.excluded),
+                         height.fit_platform_plane(self.depth, self.config, roi, self.excluded, samples=samples))
+        x, y, w, h = cv2.boundingRect(roi)
+        self.assertEqual(height.fit_chip_plane(self.depth, roi, self.config, self.excluded),
+                         height.fit_chip_plane(self.depth, roi, self.config, self.excluded[y:y+h, x:x+w],
+                                               bounds=(x, y, w, h)))
+
     def test_rust_percentile_matches_numpy_for_ragged_groups_and_ties(self):
         counts = np.array([0, 100, 1, 2, 12000, 0, 128], dtype=np.int64)
         raw = self.rng.integers(33000, 33160, size=counts.sum(), dtype=np.uint16)
@@ -99,8 +131,9 @@ class LocalHeightTests(unittest.TestCase):
                 with self.subTest(percentile=percentile, fixed=fixed):
                     expected = [height.measure_mask_height(depth, mask, plane, config, "chip", .8,
                         mask_offset=offset, reference_height_mm=fixed) for mask, offset in regions]
-                    self.assertEqual(expected, height.measure_mask_heights(
-                        depth, regions, plane, config, "chip", .8, reference_height_mm=fixed))
+                    for bounds in (None, [cv2.boundingRect(mask.astype(np.uint8)) for mask, _ in regions]):
+                        self.assertEqual(expected, height.measure_mask_heights(
+                            depth, regions, plane, config, "chip", .8, reference_height_mm=fixed, bounds=bounds))
 
     def test_local_planes_match_full_frame_at_edges_and_for_disjoint_targets(self):
         for radius, inner in [(12, 3), (2, 8), (0, 3)]:
