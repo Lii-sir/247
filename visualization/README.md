@@ -2,6 +2,24 @@
 
 仿射单片/整批并发及优化开关实验：见 [Windows跨机器完整测试流程](AFFINE_CROSS_MACHINE_TESTING.md)，使用不加载模型的`benchmark_affine.py`。
 
+局部模板匹配＋`estimateAffine2D` 实验使用 `benchmark_local_affine.py`，独立运行，不改变生产配准或配置：
+
+```powershell
+& .\.venv\Scripts\python.exe -B .\visualization\benchmark_local_affine.py --repeats 3 --synthetic 120
+```
+
+默认测试 3 组、30 片本地 2D/深度配对，使用 31×31 模板、±16 深度尺度像素搜索，8 点拟合、4 点独立跟踪验证。`--radius 32 --patch-size 61 --reference-mode per-piece` 可对比扩大窗口和按片号缓存参考；首块板用于建参考，不计入参考跟踪测试。`--datasets current` 可只测当前板。结果写入 `output/local-affine/` 下的新目录，含 `report.html`、逐片叠加 PNG、完整 JSON 和本次脚本快照。合成几何误差、真实图评分、相对现有矩阵的差异、失败回退耗时分别记录；自动角点匹配结果不能代替人工标注精度或正式测高验收。
+
+分区稀疏 XOR 与精确下界评分实验使用 `benchmark_sparse_affine.py`：
+
+```powershell
+& .\.venv\Scripts\python.exe -B .\visualization\benchmark_sparse_affine.py --repeats 3
+```
+
+实验复用当前 AVX2/FMA 精确评分 DLL，捕获真实 Powell 候选后，对比完整评分、精确分块下界、稀疏排序后精确下界、有损 Top-16。另对比实际精配准流程中的“稀疏初值＋完整 Powell”和完整评分预算方案。固定候选最优一致、优化器矩阵一致、完整评分变化和总耗时分别记录，不能用单次评分倍数代替配准提速。默认使用单线程 OpenCV、逐片 Pitch，输出到 `output/sparse-affine/` 新目录，不修改正式流程或参数。`--band-height 0` 使用整评分区分块，默认 64 行；实验下界不作为 Powell 的目标函数返回值。
+
+测高影响可运行 `check_sparse_affine_heights.py <本次 results.json 路径> --fresh`，重新执行当前 2D 模型；全部选定 2D 完成后，在相同分割和逐片 Pitch 深度上替换矩阵测高，保存 `height-replay.json` 和 `fresh-fixtures/`。省略 `--fresh` 可检查已有缓存，但任何深度不一致会中止，不混用历史输入。本项仅覆盖当前板 1/5/10 三片，不替代设备精度验收。
+
 ## 逐片检测数学流程图
 
 打开 [检测数学与数据依赖图谱](detection-math-flow.html)，查看“2D 逐个提交、Pitch 每产出一片立即提交 3D”的完整数据路径。自包含 HTML 支持离线打开、节点公式与源码位置、关键路径示意、优化候选筛选和打印。
@@ -41,9 +59,8 @@
 
 检测走正式Python服务并复用模型，右侧嵌入现有交互报告，可切换片/图层、缩放、点击测量编号定位，保存原始JSON/CSV/日志。产品NG与请求失败分别展示。上传及报告保存在output下，不修改生产配置。详见 [验证台说明](validation_lab/README.md)。原来的CLI、离线报告和独立配准台继续保留。
 
-上位机调用后的返回字段见 [上位机接口返回参数说明](OUTPUT_PARAMETERS.md)，按当前 C#
-Bridge DTO 说明通用响应、2D/联合3D结果、银浆回退、测高坐标及返回对象中的耗时参数。
-文档第 14 节专门列出上位机可视化图层对应的返回字段、坐标转换和当前不支持的图层。
+上位机接口见 [调用说明](../process/HOST_INTEGRATION.md)，返回字段见
+[输出说明](../process/OUTPUT_PARAMETERS.md)。调用按 Bridge、Pitch 分组；输出按对象逐字段说明含义、单位和坐标系。
 测试脚本、CSV 和日志的使用说明仍见本 README。
 
 ## 引线弯曲 OK / NG 展示
