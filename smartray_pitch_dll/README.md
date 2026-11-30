@@ -72,7 +72,9 @@ if (shouldInspect)
 `Enabled=false` 时返回原始切片，并标记 `applied=false`。输入深度在调用返回前须保持有效。
 
 矫正结果可由上位机保存、显示或送检。上位机安排同板号、同片号的 2D 请求，随后自行调用单片 3D 接口。
-测高点使用单片坐标。 [上位机接口说明](../process/OUTPUT_PARAMETERS.md)
+本机台开始 3D 阶段前须完成本板全部 2D，保留 2D 高于 3D 的业务优先级；回调中只保存异步任务，不等待检测返回。
+Bridge 与 Pitch 接口速查见 [上位机调用接口说明](../process/HOST_INTEGRATION.md)。
+测高点使用单片坐标，返回字段见 [上位机返回参数](../process/OUTPUT_PARAMETERS.md)。
 
 复用上位机自己的输出缓冲：
 
