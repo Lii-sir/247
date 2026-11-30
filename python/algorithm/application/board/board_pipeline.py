@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import threading
 import time
+from collections import OrderedDict
+from copy import deepcopy
 from concurrent.futures import Future, wait
 from dataclasses import dataclass, field
 from algorithm.application.board.board_depth import piece_depth_geometry
@@ -30,6 +32,7 @@ class _Board:
     inflight: set = field(default_factory=set)
     mask_inputs: dict = field(default_factory=dict)
     piece_requests: dict[int, _PieceRequest] = field(default_factory=dict)
+    terminals: dict = field(default_factory=dict)
 
 
 class BoardPipeline:
@@ -45,6 +48,11 @@ class BoardPipeline:
         self.max_pending_boards = max_pending_boards
         self._lock = threading.RLock()
         self._boards: dict[str, _Board] = {}
+        # These states contain only scalar/public diagnostics, never pixel
+        # arrays, shared-memory owners, tasks or models. They do not consume
+        # active-board capacity. Bound both their lifetime and their count.
+        self._terminal_boards: OrderedDict[str, _Board] = OrderedDict()
+        self._terminal_board_limit = max(16, max_pending_boards * 4)
         self._joint_jobs = set()
 
     def _track_joint_job(self, future):
@@ -87,15 +95,68 @@ class BoardPipeline:
         if state is None:
             if len(self._boards) >= self.max_pending_boards:
                 raise ValueError("pending board limit reached; release incomplete boards")
-            state = self._boards[board_id] = _Board(board_id)
+            state = self._terminal_state(board_id)
+            if state is not None:
+                self._terminal_boards.pop(board_id)
+            else:
+                state = _Board(board_id)
+            self._boards[board_id] = state
         state.touched = time.monotonic()
         return state
 
     def _current(self, state):
         return self._boards.get(state.board_id) is state
 
+    def _terminal_state(self, board_id):
+        state = self._boards.get(board_id)
+        if state is not None:
+            return state
+        state = self._terminal_boards.get(board_id)
+        if state is not None and time.monotonic() - state.touched >= self.timeout_seconds:
+            self._terminal_boards.pop(board_id)
+            return None
+        return state
+
+    @staticmethod
+    def _skip_record(entry):
+        # Exactly the public fields consumed by skipped_3d_piece and the final
+        # diagnostics join. Do not retain instances, gray pixels, masks, cached
+        # wire cleaning or arbitrary private fields from the inference entry.
+        fields = ("skip_3d_reason", "first_ng_check", "height_order", "image_shape",
+                  "crop_box", "roi_boxes", "wire_roi_checks", "chip_anomaly_2d",
+                  "chip_rotation_2d", "silver_overflow_2d", "silver_continuity_2d")
+        return dict(entry=deepcopy({key: entry[key] for key in fields if key in entry}))
+
+    def _retire_if_idle(self, state):
+        if not self._current(state) or state.entries or state.inflight or state.piece_requests:
+            return
+        if not state.terminals:
+            self._terminate(state, self._failure(state.board_id, "board_complete", "board cache consumed"))
+            return
+        # All pixel-owning records were removed on their piece's terminal
+        # transition; only the bounded late-request diagnostics remain.
+        self._boards.pop(state.board_id)
+        self._terminal_boards[state.board_id] = state
+        self._terminal_boards.move_to_end(state.board_id)
+        while len(self._terminal_boards) > self._terminal_board_limit:
+            self._terminal_boards.popitem(last=False)
+
+    def _terminal_response(self, board_id, piece_id, record, geometry, correction, started, timings):
+        if record.get("error"):
+            return self._failure(board_id, record["error"], record["message"], piece_id, cmd="detect_3d_piece")
+        entry = record["entry"]
+        piece = skipped_3d_piece(geometry, correction, entry["skip_3d_reason"], entry,
+                                 height_order=getattr(self.detector, "height_order", None))
+        piece = self.detector.finalize_joint_piece(piece, entry)
+        return piece_3d_response(board_id, piece, started, timings)
+
     def _cache_state(self, state):
-        ids = sorted(state.entries)
+        # A completed 2D skip still has a public result available for a late
+        # 3D request, even though its pixels have already been released.
+        skipped = {piece_id for piece_id, record in state.terminals.items()
+                   if record.get("entry", {}).get("skip_3d_reason") in
+                   {"2d_ng", "no_2d_result", "no_3d_checks"}}
+        ids = sorted(state.entries.keys() | skipped)
         return dict(board_id=state.board_id, expected_piece_count=self.detector.expected_piece_count,
                     received_piece_count=len(ids), piece_ids=ids,
                     ready_for_3d=bool(ids))
@@ -145,6 +206,9 @@ class BoardPipeline:
                     previous_masks.close()
                 mask_inputs = state.mask_inputs[piece_id] = SharedBoardInputs()
                 state.entries.pop(piece_id, None)
+                # Re-running 2D explicitly starts a new generation for this
+                # piece, superseding its earlier skip/failure diagnostics.
+                state.terminals.pop(piece_id, None)
                 state.inflight.add(piece_id)
         except (ValueError, TypeError) as exc:
             return self._completed(self._failure(board_id, "invalid_piece", str(exc), piece_id))
@@ -165,9 +229,12 @@ class BoardPipeline:
                             masks.close()
                         except Exception as cleanup_error:
                             exc = RuntimeError(f"{exc}. Shared mask cleanup failed: {cleanup_error}")
+                    # Preserve the existing matching-3D skip contract after a
+                    # failed 2D request, without keeping an active empty board.
+                    state.terminals[piece_id] = dict(entry={"skip_3d_reason": "missing_2d_result"})
+                    state.touched = time.monotonic()
                     self._start_piece_if_ready(state, piece_id)
-                    if not (state.entries or state.inflight or state.piece_requests):
-                        self._terminate(state, self._failure(board_id, "2d_piece_failed", str(exc)))
+                    self._retire_if_idle(state)
             response = self._failure(board_id, "2d_piece_failed", str(exc), piece_id)
             response["timings"] = dict(detail_timings)
             output.set_result(response)
@@ -185,10 +252,18 @@ class BoardPipeline:
                     if not self._current(state):
                         raise RuntimeError("board was released or expired during 2D processing")
                     state.inflight.discard(piece_id)
-                    state.entries[piece_id] = entry
+                    if entry.get("skip_3d_reason") in {"2d_ng", "no_2d_result", "no_3d_checks"}:
+                        record = self._skip_record(entry)
+                        masks = self._take_piece_cache(state, piece_id)
+                        if masks is not None:
+                            masks.close()
+                        state.terminals[piece_id] = record
+                    else:
+                        state.entries[piece_id] = entry
                     state.touched = time.monotonic()
                     response["cache_state"] = self._cache_state(state)
                     self._start_piece_if_ready(state, piece_id)
+                    self._retire_if_idle(state)
                 output.set_result(response)
             except Exception as exc:
                 failed(exc)
@@ -296,8 +371,13 @@ class BoardPipeline:
             launch("gpu", self.gpu_pool, self.detector.infer_2d_piece)
             branch_finished()
 
-        self._submit_timed(self.cpu_pool, "cpu_prepare", detail_timings, board_id, piece_id,
-                           req.get("request_id"), self.detector.prepare_2d_piece, req).add_done_callback(prepared)
+        try:
+            self._submit_timed(self.cpu_pool, "cpu_prepare", detail_timings, board_id, piece_id,
+                               req.get("request_id"), self.detector.prepare_2d_piece, req).add_done_callback(prepared)
+        except Exception as exc:
+            # Executor submission itself can fail before any worker callback
+            # exists. Complete the request and release its admitted piece too.
+            failed(exc)
         return output
 
     def submit_3d_piece(self, req):
@@ -310,6 +390,16 @@ class BoardPipeline:
             piece_id = self.detector._stream_piece_id(req)
             geometry, correction = piece_depth_geometry(req, piece_id)
             with self._lock:
+                state = self._terminal_state(board_id)
+                if state is not None and piece_id not in state.inflight and piece_id in state.terminals:
+                    # A skipped/failed piece needs no depth mapping or active
+                    # board slot, even if four other boards are currently busy.
+                    try:
+                        response = self._terminal_response(board_id, piece_id,
+                            state.terminals[piece_id], geometry, correction, time.perf_counter(), {})
+                    except Exception as exc:
+                        response = self._failure(board_id, "3d_piece_failed", str(exc), piece_id, cmd="detect_3d_piece")
+                    return self._completed(response)
                 state = self._board(board_id)
                 if piece_id in state.piece_requests:
                     raise ValueError("a 3D submission is already pending for this piece")
@@ -326,12 +416,23 @@ class BoardPipeline:
         job = state.piece_requests.get(piece_id)
         if job is None:
             return
+        terminal = state.terminals.get(piece_id)
+        if terminal is not None:
+            try:
+                response = self._terminal_response(state.board_id, piece_id, terminal,
+                    job.geometry, job.correction, job.started, job.timings)
+            except Exception as exc:
+                response = self._failure(state.board_id, "3d_piece_failed", str(exc), piece_id, cmd="detect_3d_piece")
+            self._finish_piece_request(state, piece_id, response, consume=True)
+            return
         entry = state.entries.get(piece_id)
         reason = "missing_2d_result" if entry is None else entry.get("skip_3d_reason")
 
-        def fail(error):
+        def fail(error, *, terminal=False):
+            if terminal:
+                state.terminals[piece_id] = dict(error="3d_piece_failed", message=str(error))
             self._finish_piece_request(state, piece_id, self._failure(
-                state.board_id, "3d_piece_failed", str(error), piece_id, cmd="detect_3d_piece"))
+                state.board_id, "3d_piece_failed", str(error), piece_id, cmd="detect_3d_piece"), consume=terminal)
 
         def complete(piece):
             if entry is not None:
@@ -345,7 +446,7 @@ class BoardPipeline:
                 complete(skipped_3d_piece(job.geometry, job.correction, reason, entry,
                                           height_order=getattr(self.detector, "height_order", None)))
             except Exception as exc:
-                fail(exc)
+                fail(exc, terminal=True)
             return
 
         def measured(future, timings, started):
@@ -355,7 +456,7 @@ class BoardPipeline:
                 try:
                     complete(self._with_joint_timings(future.result(), timings, started))
                 except Exception as exc:
-                    fail(exc)
+                    fail(exc, terminal=True)
 
         def decoded(future):
             with self._lock:
@@ -363,6 +464,12 @@ class BoardPipeline:
                     return
                 try:
                     depth = future.result()
+                except Exception as exc:
+                    # Bad/unreadable external depth is retriable with a fresh
+                    # depth submission. Keep its valid 2D entry as before.
+                    fail(exc)
+                    return
+                try:
                     started = time.perf_counter()
                     timings = PipelineTimings({}, origin=job.started, timeline={})
                     inputs = JointSharedInputs(job.registration_inputs, state.mask_inputs[piece_id])
@@ -370,14 +477,14 @@ class BoardPipeline:
                                                  inputs, timings, job.request.get("request_id"))
                     pending.add_done_callback(lambda result: measured(result, timings, started))
                 except Exception as exc:
-                    fail(exc)
+                    fail(exc, terminal=True)
 
         try:
             self._submit_timed(self.cpu_pool, "depth", job.timings, state.board_id, piece_id,
                                job.request.get("request_id"), self.detector._read_3d,
                                job.request, state=state).add_done_callback(decoded)
         except Exception as exc:
-            fail(exc)
+            fail(exc, terminal=True)
 
     def _finish_piece_request(self, state, piece_id, response, *, consume=False):
         job = state.piece_requests.pop(piece_id)
@@ -393,8 +500,7 @@ class BoardPipeline:
                 response = self._failure(state.board_id, "registration_shared_memory_cleanup_failed",
                                          str(exc), piece_id, cmd="detect_3d_piece")
         state.touched = time.monotonic()
-        if not (state.entries or state.inflight or state.piece_requests):
-            self._terminate(state, response)
+        self._retire_if_idle(state)
         if not job.completion.done():
             job.completion.set_result(response)
 
@@ -445,9 +551,12 @@ class BoardPipeline:
         return piece
 
     def _terminate(self, state, response):
-        if not self._current(state):
+        if self._current(state):
+            self._boards.pop(state.board_id)
+        elif self._terminal_boards.get(state.board_id) is state:
+            self._terminal_boards.pop(state.board_id)
+        else:
             return
-        self._boards.pop(state.board_id)
         errors = []
         for inputs in (*state.mask_inputs.values(),
                        *(job.registration_inputs for job in state.piece_requests.values())):
@@ -462,11 +571,14 @@ class BoardPipeline:
                 job.completion.set_result(self._failure(
                     state.board_id, response["error"], response["message"], piece_id, cmd="detect_3d_piece"))
         state.piece_requests.clear()
+        state.entries.clear()
+        state.mask_inputs.clear()
+        state.terminals.clear()
 
     def release_board(self, board_id):
         with self._lock:
-            state = self._boards.get(board_id)
-            count = len(state.entries) if state else 0
+            state = self._boards.get(board_id) or self._terminal_boards.get(board_id)
+            count = self._cache_state(state)["received_piece_count"] if state else 0
             released_3d = bool(state and state.piece_requests)
             if state:
                 self._terminate(state, self._failure(board_id, "board_released", "board cache released"))
@@ -481,10 +593,13 @@ class BoardPipeline:
                 if not active and now - state.touched >= self.timeout_seconds:
                     result = self._failure(state.board_id, "board_timeout", "waiting for matching 2D/3D input timed out")
                     self._terminate(state, result)
+            for state in list(self._terminal_boards.values()):
+                if now - state.touched >= self.timeout_seconds:
+                    self._terminal_boards.pop(state.board_id, None)
 
     def close(self):
         with self._lock:
-            for state in list(self._boards.values()):
+            for state in [*self._boards.values(), *self._terminal_boards.values()]:
                 self._terminate(state, self._failure(state.board_id, "server_closed", "detector is shutting down"))
 
     @property

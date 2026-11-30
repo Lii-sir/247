@@ -82,6 +82,10 @@ class AlgorithmServer:
             settings = self._thread_settings(config)
             if self.pipeline is not None and self.pipeline.has_pending:
                 raise RuntimeError("algorithm initialization requires an idle detector")
+            if self.pipeline is not None and stage in {"board", "2d"}:
+                # Idle terminal diagnostics refer to the previous model/config
+                # generation and must not survive model reinitialization.
+                self.pipeline.close()
             if stage == "board":
                 self._stop_cpu_processes()
                 board = timed_call("init_board_import_and_construct_ms", self.get_board)

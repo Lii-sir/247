@@ -102,7 +102,7 @@ def validate_config(config: Dict[str, Any] | None) -> Dict[str, Any]:
         ranges.append({"min": minimum, "max": maximum, "model": model})
     ranges.sort(key=lambda item: (item["min"], item["max"]))
     for previous, current in zip(ranges, ranges[1:]):
-        if current["min"] <= previous["max"]:
+        if current["min"] < previous["max"]:
             raise ValueError(
                 "chip_anomaly_2d aspect ratio ranges cannot overlap: "
                 f"[{previous['min']}-{previous['max']}] and "
@@ -496,6 +496,9 @@ class ChipAnomalyInspector:
         return timings
 
     def _model_rule(self, aspect_ratio: float) -> Dict[str, Any]:
+        # Ranges are sorted by their lower endpoint during validation. Shared
+        # endpoints belong to the first matching range, preserving the short
+        # model's existing selection at the 1.3 boundary.
         for rule in self.config["aspect_ratio_models"]:
             if rule["min"] <= aspect_ratio <= rule["max"]:
                 return rule

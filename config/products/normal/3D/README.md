@@ -50,6 +50,14 @@ result = await bridge.ThreeD.DetectPieceSharedMemoryAsync(
 
 返回对象 `ResultsPiece` 的测高点使用单片坐标。下文的整板时序或统计是历史基准，当前检测入口按片工作。线上接口和缓存语义详见[接口说明](../../../../process/OUTPUT_PARAMETERS.md)。
 
+## 终态片与异常缓存清理
+
+当 2D 的最终结果明确标记 `2d_ng`、`no_2d_result` 或 `no_3d_checks` 时，服务释放该片实例/灰度及共享内存缓存，只保留返回跳过结果所需的公开诊断。后续同板同片 3D 仍返回原跳过原因，不读取深度。仅有终态记录的板不计入 `BRIDGE_MAX_PENDING_BOARDS`（服务默认 4 块板）；仍有正常片等待 3D 或在途任务的板继续计数。
+
+2D 计算异常清理失败片；配准、测高或内部任务提交异常也终结该片并清理其缓存，返回 `3d_piece_failed`。计算失败后要重测，先重新提交同片 2D；其他正常片的数据不受影响。外部深度读取/解码失败保留有效 2D，允许重新提交深度，不视为已放弃检测。
+
+终态记录沿用空闲 90 秒期限，并限制历史板数为 `max(16, max_pending_boards × 4)`；过期或超出数量时回收，之后迟到的 3D 可能返回 `missing_2d_result`。`ReleaseBoard`、服务关闭和算法重新初始化都会清除终态记录。在途共享内存仍等待实际使用者归还租约后释放。上位机人工取消或放弃剩余正常片时，仍需调用 `ReleaseBoard`。
+
 ## 联合测高的引线边缘剔除
 
 参数位于 `height_measurement_3d.parameters`，按类别独立设置：
