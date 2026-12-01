@@ -59,16 +59,46 @@ class SharedInstanceInputsTests(unittest.TestCase):
                     a, b = cpu_payload(), joint_payload()
                 self.assertEqual(a['instances'], b['instances'])
                 self.assertEqual(a['arrays'], {k: v for k, v in b['arrays'].items() if k != 'depth'})
-                self.assertEqual(len(entry['instances']), len(masks._blocks))
+                self.assertEqual(1, len(masks._blocks))
                 self.assertEqual(1, len(board._blocks))
-                descriptor = a['arrays']['mask_0']
+                descriptor = a['arrays']['mask_pack']
                 handle = SharedMemory(name=descriptor['name'])
                 try:
-                    actual = np.ndarray(descriptor['shape'], dtype=descriptor['dtype'], buffer=handle.buf)
+                    offset, h, w, dtype, full_h, full_w, x, y = descriptor['slices'][0]
+                    actual = np.zeros((full_h, full_w), dtype=dtype)
+                    actual[y:y + h, x:x + w] = np.ndarray((h, w), dtype=dtype, buffer=handle.buf, offset=offset)
                     np.testing.assert_array_equal(actual, entry['instances'][0]['mask'])
-                    del actual
                 finally:
                     handle.close()
+
+    def test_tight_bbox_packing_dramatically_shrinks_shared_slab_and_preserves_masks(self):
+        from algorithm.vision2d.instance_geometry import unpack_shared_payload
+        _, masks = self.owners()
+        masks.acquire()
+        self.addCleanup(masks.release)
+        shape = (400, 600)
+        first = np.zeros(shape, np.uint8)
+        first[50:70, 80:110] = 255
+        second = np.zeros(shape, np.uint8)
+        second[210:225, 310:340] = 255
+        instances = [
+            dict(instance_id=1, class_name='chip', mask=first, _mask_binary_255=True, _mask_bbox=(80, 50, 30, 20)),
+            dict(instance_id=2, class_name='bond', mask=second, _mask_binary_255=True, _mask_bbox=(310, 210, 30, 15)),
+        ]
+        arrays, records = share_instances(instances, masks, cache_prefix=('instance_mask', 1))
+        self.assertEqual(1, len(masks._blocks))
+        self.assertEqual(20 * 30 + 15 * 30, arrays['mask_pack']['size'])
+        handles = []
+        try:
+            _, compact = unpack_shared_payload(dict(arrays=arrays, instances=records), handles, compact_masks=True)
+            _, full = unpack_shared_payload(dict(arrays=arrays, instances=records), handles, compact_masks=False)
+            self.assertTrue(compact[0]['_mask_is_crop'])
+            self.assertEqual((20, 30), compact[0]['mask'].shape)
+            np.testing.assert_array_equal(full[0]['mask'], first)
+            np.testing.assert_array_equal(full[1]['mask'], second)
+        finally:
+            for handle in handles:
+                handle.close()
 
     def test_concurrent_publication_creates_one_block_and_leases_outlive_close(self):
         board, masks = self.owners()
@@ -82,7 +112,7 @@ class SharedInstanceInputsTests(unittest.TestCase):
             first, second = [job.result(3) for job in jobs]
         self.assertEqual(first, second)
         self.assertEqual(1, len(masks._blocks))
-        name = first[0]['mask_0']['name']
+        name = first[0]['mask_pack']['name']
         board.close()
         masks.close()
         masks.release()

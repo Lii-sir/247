@@ -137,6 +137,9 @@ class DetectBoard(JointGeometry):
             gpu_worker_load_timings = timed_call(
                 "init_gpu_worker_replicas_ms", self._load_gpu_worker_replicas
             )
+            gpu_warmup_timings = timed_call(
+                "init_gpu_warmup_ms", self._warmup_gpu_worker_resources
+            )
         except Exception as exc:
             self.release()
             return {
@@ -157,6 +160,7 @@ class DetectBoard(JointGeometry):
                 "YOLO": model_load_ms,
                 **anomaly_load_timings,
                 **gpu_worker_load_timings,
+                **gpu_warmup_timings,
             },
         }
 
@@ -250,6 +254,42 @@ class DetectBoard(JointGeometry):
             slots.put(resource)
         self._gpu_worker_resources = resources
         self._gpu_worker_slots = slots
+        return timings
+
+    def _warmup_crop_shape(self) -> tuple[int, int]:
+        if self.circle_crop_config is not None:
+            offsets = self.circle_crop_config["detection_roi_offsets"]
+            radius = float(self.circle_crop_config["circle_radius"])
+            width = max(32, int(round((offsets[2] - offsets[0]) * radius)))
+            height = max(32, int(round((offsets[3] - offsets[1]) * radius)))
+            return height, width
+        x1, y1, x2, y2 = self.crop_roi
+        return max(32, int(y2 - y1)), max(32, int(x2 - x1))
+
+    def _warmup_gpu_worker_resources(self) -> Dict[str, float]:
+        if not self._gpu_worker_resources:
+            return {}
+        crop_h, crop_w = self._warmup_crop_shape()
+        dummy_crop = np.zeros((crop_h, crop_w, 3), dtype=np.uint8)
+        timings: Dict[str, float] = {}
+        for index, resource in enumerate(self._gpu_worker_resources, 1):
+            model = resource["model"]
+            inspector = resource["inspector"]
+            lock = resource["lock"]
+            stream = resource.get("stream")
+            suffix = "" if index == 1 else f"_worker_{index}"
+            with lock, (torch.cuda.stream(stream) if stream is not None else nullcontext()):
+                if callable(getattr(model, "predict", None)):
+                    started = time.perf_counter()
+                    with redirect_stdout(io.StringIO()):
+                        self._predict_batch([dummy_crop], model, lock)
+                    self._synchronize_model(model, stream)
+                    timings[f"YOLO_warmup{suffix}"] = self.elapsed_ms(started)
+                warmup_inspector = getattr(inspector, "warmup", None)
+                if callable(warmup_inspector):
+                    for name, value in warmup_inspector().items():
+                        timings[f"{name}_warmup{suffix}"] = value
+                    self._synchronize_model(model, stream)
         return timings
 
     def _load_config(self, text: str, *, config_3d_path: str | None = None) -> None:

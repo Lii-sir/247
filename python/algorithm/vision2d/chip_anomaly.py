@@ -418,6 +418,15 @@ class _LoadedPredictor:
         self.model.to(device).eval()
         self._lock = threading.RLock()
 
+    def warmup(self) -> None:
+        dummy = np.zeros((self.image_size, self.image_size, 3), dtype=np.uint8)
+        tensor = _preprocess(dummy, self.image_size, self.device)
+        with self._lock, torch.inference_mode():
+            prediction = self.model(tensor)
+            _scores_and_response(prediction.anomaly_map, self.calibration, self.config)
+        if self.device.type == "cuda":
+            torch.cuda.current_stream(self.device).synchronize()
+
     def predict(self, crop: np.ndarray, *, score_mode: str | None = None,
                 score_pool_kernel: int | None = None,
                 threshold: float | Dict[str, float] | None = None) -> tuple[Dict[str, Any], Dict[str, Any]]:
@@ -492,6 +501,16 @@ class ChipAnomalyInspector:
                 raise ValueError(f"model_path.{name} is required by chip_anomaly_2d")
             started = time.perf_counter()
             self.predictors[name] = _LoadedPredictor(name, path, self.device)
+            timings[name] = (time.perf_counter() - started) * 1000.0
+        return timings
+
+    def warmup(self) -> Dict[str, float]:
+        if not self.enabled:
+            return {}
+        timings = {}
+        for name, predictor in self.predictors.items():
+            started = time.perf_counter()
+            predictor.warmup()
             timings[name] = (time.perf_counter() - started) * 1000.0
         return timings
 

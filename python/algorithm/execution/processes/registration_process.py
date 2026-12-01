@@ -116,6 +116,66 @@ class SharedBoardInputs:
                 result[name] = descriptor
         return result
 
+    def prepare_packed(self, name, patches, *, cache_key=None, kinds="buif"):
+        """Pack multiple tight 2D sub-patches into one shared-memory block."""
+        import numpy as np
+        if not patches:
+            return {}
+        key = name if cache_key is None else cache_key
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("board shared inputs have been released")
+            key_lock = self._key_locks.get(key)
+            if key_lock is None:
+                key_lock = self._key_locks[key] = threading.Lock()
+        with key_lock:
+            with self._lock:
+                if self._closed:
+                    raise RuntimeError("board shared inputs have been released")
+                existing = self._blocks.get(key)
+            signature = tuple((id(source), tuple(int(v) for v in bounds)) for source, bounds in patches)
+            if existing is None:
+                offset = 0
+                slices = []
+                views = []
+                for source, bounds in patches:
+                    if (not isinstance(source, np.ndarray) or source.ndim != 2
+                            or not source.size or source.dtype.kind not in kinds):
+                        raise ValueError(f"registration {name} patch must be a nonempty 2D array")
+                    x, y, width, height = (int(v) for v in bounds)
+                    if not (0 <= x < x + width <= source.shape[1] and 0 <= y < y + height <= source.shape[0]):
+                        raise ValueError(f"registration {name} patch bounds exceed source shape")
+                    itemsize = source.dtype.itemsize
+                    offset = (offset + itemsize - 1) // itemsize * itemsize
+                    slices.append([offset, height, width, source.dtype.str,
+                                   int(source.shape[0]), int(source.shape[1]), x, y])
+                    views.append((offset, height, width, source.dtype, source[y:y + height, x:x + width]))
+                    offset += height * width * itemsize
+                total_bytes = max(1, offset)
+                handle = SharedMemory(create=True, size=total_bytes)
+                try:
+                    for byte_offset, height, width, dtype, patch in views:
+                        target = np.ndarray((height, width), dtype=dtype, buffer=handle.buf, offset=byte_offset)
+                        try:
+                            np.copyto(target, patch)
+                        finally:
+                            del target
+                    descriptor = dict(name=handle.name, kind="packed", size=total_bytes, slices=slices)
+                    with self._lock:
+                        if self._closed:
+                            raise RuntimeError("board shared inputs have been released")
+                        existing = self._blocks[key] = (handle, descriptor, signature)
+                except BaseException:
+                    try:
+                        handle.close()
+                    finally:
+                        handle.unlink()
+                    raise
+            handle, descriptor, identity = existing
+            if identity != signature:
+                raise ValueError("registration shared inputs changed within a board generation")
+            return {name: descriptor}
+
 
 class JointSharedInputs:
     """Lease board depth and per-piece masks together without copying masks again."""
@@ -141,6 +201,10 @@ class JointSharedInputs:
         masks = {name: value for name, value in arrays.items() if name != "depth"}
         return {**self.board_inputs.prepare_named(depth, cache_keys, kinds=kinds),
                 **self.mask_inputs.prepare_named(masks, cache_keys, kinds=kinds)}
+
+    def prepare_packed(self, name, patches, *, cache_key=None, kinds="buif"):
+        owner = self.board_inputs if name == "depth" else self.mask_inputs
+        return owner.prepare_packed(name, patches, cache_key=cache_key, kinds=kinds)
 
 
 class RegistrationProcesses:
@@ -294,12 +358,9 @@ class RegistrationProcesses:
                 trace("worker_finished", packet["finished"])
                 trace("result_received", received_at)
                 relay_started = time.perf_counter()
-                if log is not None:
-                    for line in packet["logs"]:
-                        try:
-                            log(line)
-                        except Exception:
-                            pass
+                if log is not None and packet["logs"]:
+                    from algorithm.runtime.timing import flush_log_lines
+                    flush_log_lines(log, packet["logs"])
                 timings[role+"_log_relay_ms"] = (time.perf_counter()-relay_started)*1000
                 if not packet["ok"]:
                     raise RuntimeError(packet["error"]+"\n"+packet["traceback"])

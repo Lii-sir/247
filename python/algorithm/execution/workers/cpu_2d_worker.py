@@ -32,33 +32,16 @@ def compute(instances, shape, settings, crop_box, circle, boundary, base_dir, si
 
 
 def run(payload):
-    import math
-    from multiprocessing.shared_memory import SharedMemory
-    import numpy as np
     from algorithm.runtime.timing import timing_context, measure
+    from algorithm.vision2d.instance_geometry import unpack_shared_payload
     arrays, handles, instances, timings, logs = {}, [], [], {}, []
     started = time.perf_counter()
     try:
         with timing_context(timings, phase="cpu_2d", **payload["metadata"], log=logs.append):
             with measure("cpu_2d_phase_ms"):
-                for name, descriptor in payload["arrays"].items():
-                    handle = SharedMemory(name=descriptor["name"])
-                    handles.append(handle)
-                    shape, dtype = tuple(descriptor["shape"]), np.dtype(descriptor["dtype"])
-                    if len(shape) != 2 or any(type(n) is not int or n < 1 for n in shape) or dtype.kind not in "buif" or math.prod(shape)*dtype.itemsize > handle.size:
-                        raise ValueError("invalid 2D shared-mask descriptor")
-                    arrays[name] = np.ndarray(shape, dtype=dtype, buffer=handle.buf)
-                    arrays[name].setflags(write=False)
-                for record in payload["instances"]:
-                    item = dict(record["fields"])
-                    if "mask_key" in record:
-                        item["mask"] = arrays[record["mask_key"]]
-                    elif "empty_mask" in record:
-                        shape, dtype = record["empty_mask"]
-                        item["mask"] = np.empty(tuple(shape), dtype=np.dtype(dtype))
-                    else:
-                        item["mask"] = record.get("mask_value")
-                    instances.append(item)
+                arrays, instances = unpack_shared_payload(
+                    payload, handles, compact_masks=True, label="2D shared-mask"
+                )
                 result = compute(instances, payload["shape"], payload["settings"], payload["crop_box"],
                     payload["circle"], payload["boundary"], payload["base_dir"], payload["silver_prepare_ms"])
         return dict(ok=True, result=result, timings=timings, logs=logs, worker=bootstrap._startup,
@@ -69,8 +52,6 @@ def run(payload):
         error.__traceback__ = None
         return failure
     finally:
-        if "item" in locals():
-            item = None
         instances.clear()
         arrays.clear()
         for handle in handles:

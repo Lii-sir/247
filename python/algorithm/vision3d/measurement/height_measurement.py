@@ -119,17 +119,30 @@ class HeightConfig:
 
 def platform_samples(depth, config, roi_mask, exclude_mask=None):
     """Select reference pixels once for the platform diagnostic and fit."""
-    if np.asarray(roi_mask).shape != depth.shape:
+    roi_source = np.asarray(roi_mask)
+    if roi_source.shape != depth.shape:
         raise ValueError("platform roi_mask must have the same shape as depth")
-    roi = np.asarray(roi_mask) > 0
-    valid = roi & _valid_depth(depth, config)
+    if exclude_mask is not None and np.asarray(exclude_mask).shape != depth.shape:
+        raise ValueError("exclude_mask must have the same shape as depth")
+    roi_bin = roi_source if roi_source.dtype == np.uint8 else (roi_source > 0).astype(np.uint8)
+    x, y, width, height = cv2.boundingRect(roi_bin)
+    valid = np.zeros(depth.shape, dtype=bool)
+    roi_area = (
+        int(cv2.countNonZero(roi_bin[y:y + height, x:x + width]))
+        if (width and height and roi_source.dtype == np.uint8)
+        else (0 if not width or not height and roi_source.dtype == np.uint8 else int(np.count_nonzero(roi_source)))
+    )
+    if not width or not height:
+        return valid, roi_area, 0
+    window = np.s_[y:y + height, x:x + width]
+    valid_local = (roi_bin[window] > 0) & _valid_depth(depth[window], config)
     excluded_count = 0
     if exclude_mask is not None:
-        if np.asarray(exclude_mask).shape != depth.shape:
-            raise ValueError("exclude_mask must have the same shape as depth")
-        excluded_count = int(np.count_nonzero(valid & (exclude_mask > 0)))
-        valid &= exclude_mask == 0
-    return valid, int(np.count_nonzero(roi_mask)), excluded_count
+        excl_local = np.asarray(exclude_mask)[window]
+        excluded_count = int(np.count_nonzero(valid_local & (excl_local > 0)))
+        valid_local &= excl_local == 0
+    valid[window] = valid_local
+    return valid, roi_area, excluded_count
 
 
 def fit_platform_plane(
@@ -518,7 +531,15 @@ def _evaluate_plane(plane: Dict[str, Any], x: float, y: float) -> float:
 
 
 def _valid_depth(depth: np.ndarray, config: HeightConfig) -> np.ndarray:
-    return ~np.isin(depth, np.asarray(config.invalid_values, dtype=depth.dtype))
+    invalid = np.asarray(config.invalid_values, dtype=depth.dtype).ravel()
+    count = invalid.size
+    if count == 0:
+        return np.ones(depth.shape, dtype=bool)
+    if count == 1:
+        return depth != invalid[0]
+    if count == 2:
+        return (depth != invalid[0]) & (depth != invalid[1])
+    return ~np.isin(depth, invalid)
 
 
 def _box(values: Any, name: str) -> tuple[float, float, float, float]:

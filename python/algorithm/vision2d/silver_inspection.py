@@ -205,7 +205,7 @@ def measure_chip_expansion_overflow(
     chip_class: str = "chip",
     outward_length_px: int = 20,
     min_chip_area_px: int = 100,
-    *, mask_cache=None,
+    *, mask_cache=None, include_masks: bool = True,
 ) -> OverflowMeasurement:
     """Measure silver outside expanded axis-aligned chip rectangles."""
     if isinstance(outward_length_px, bool) or int(outward_length_px) < 1:
@@ -232,26 +232,34 @@ def measure_chip_expansion_overflow(
     if silver_count == 0 or not silver.any():
         raise ValueError(f"no {settings.silver_class} mask was detected")
     outside = silver & ~expanded
-    candidates = outside.copy()
-    count, candidate_labels, stats, _ = cv2.connectedComponentsWithStats(
-        candidates.astype(np.uint8), 8
-    )
-    accepted = np.zeros(count, dtype=bool)
+    outside_area = int(outside.sum())
     regions: list[dict[str, Any]] = []
-    for label in range(1, count):
-        x, y, width, height, area = map(int, stats[label])
-        if area >= settings.min_area_px:
-            accepted[label] = True
-            regions.append({
-                "area_px": area,
-                "box_xyxy": [x, y, x + width, y + height],
-                "max_outside_distance_px": float(outward_length_px),
-            })
-    defects = accepted[candidate_labels]
+    defect_area = 0
+    defects = None
+    if outside_area:
+        count, candidate_labels, stats, _ = cv2.connectedComponentsWithStats(
+            outside.astype(np.uint8), 8
+        )
+        accepted = np.zeros(count, dtype=bool)
+        for label in range(1, count):
+            x, y, width, height, area = map(int, stats[label])
+            if area >= settings.min_area_px:
+                accepted[label] = True
+                defect_area += area
+                regions.append({
+                    "area_px": area,
+                    "box_xyxy": [x, y, x + width, y + height],
+                    "max_outside_distance_px": float(outward_length_px),
+                })
+        if include_masks or defect_area:
+            defects = accepted[candidate_labels]
+    elif include_masks:
+        defects = np.zeros_like(outside)
     return OverflowMeasurement(
-        int(silver.sum()), int(outside.sum()), int(candidates.sum()),
-        int(defects.sum()), float(outward_length_px if outside.any() else 0.0),
-        regions, silver.copy(), outside, defects,
+        int(silver.sum()), outside_area, outside_area,
+        defect_area, float(outward_length_px if outside_area else 0.0),
+        regions, silver.copy() if include_masks else None,
+        outside if include_masks else None, defects,
     )
 
 
@@ -263,13 +271,20 @@ class OverflowMeasurement:
     defect_area_px: int
     max_outside_distance_px: float
     regions: list[dict[str, Any]]
-    silver_mask: np.ndarray
-    outside_mask: np.ndarray
-    defect_mask: np.ndarray
+    silver_mask: np.ndarray | None
+    outside_mask: np.ndarray | None
+    defect_mask: np.ndarray | None
+    _defect_origin: tuple[int, int] = (0, 0)
 
     def summary(self) -> dict[str, Any]:
-        contours, _ = cv2.findContours(self.defect_mask.astype(np.uint8), cv2.RETR_EXTERNAL,
-                                       cv2.CHAIN_APPROX_SIMPLE)
+        if self.defect_area_px == 0 or self.defect_mask is None:
+            contours = ()
+        else:
+            binary = (self.defect_mask if self.defect_mask.dtype == np.uint8
+                      else self.defect_mask.astype(np.uint8))
+            contours, _ = cv2.findContours(
+                binary, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE, offset=self._defect_origin
+            )
         return {
             "silver_area_px": self.silver_area_px,
             "outside_area_px": self.outside_area_px,
@@ -288,7 +303,8 @@ class OverflowMeasurement:
 
 
 def measure_overflow(
-    mask: np.ndarray, boundary: Boundary, settings: OverflowSettings
+    mask: np.ndarray, boundary: Boundary, settings: OverflowSettings,
+    *, include_masks: bool = True,
 ) -> OverflowMeasurement:
     if mask.ndim != 2 or mask.dtype != np.bool_:
         raise ValueError("silver mask must be a 2D boolean array")
@@ -308,11 +324,14 @@ def measure_overflow(
             np.column_stack((xs[offset:stop], ys[offset:stop]))
         )
     outside_values = distances > EPSILON
-    outside = np.zeros(mask.shape, dtype=bool)
-    outside[ys, xs] = outside_values
+    outside = None
+    if include_masks:
+        outside = np.zeros(mask.shape, dtype=bool)
+        outside[ys, xs] = outside_values
     above_tolerance = distances > settings.tolerance_px + EPSILON
     candidate_x, candidate_y = xs[above_tolerance], ys[above_tolerance]
-    defects = np.zeros(mask.shape, dtype=bool)
+    defects = np.zeros(mask.shape, dtype=bool) if include_masks else None
+    defect_origin = (0, 0)
     regions: list[dict[str, Any]] = []
     if candidate_x.size:
         # Keep the full-image 2x2 CCL scan alignment and region ordering while
@@ -338,7 +357,15 @@ def measure_overflow(
                         "max_outside_distance_px": float(maximum[label]),
                     }
                 )
-        defects[top:bottom, left:right] = accepted[labels]
+        if include_masks:
+            defects[top:bottom, left:right] = accepted[labels]
+        elif regions:
+            pad_left, pad_top = max(0, left - 1), max(0, top - 1)
+            pad_right = min(mask.shape[1], right + 1)
+            pad_bottom = min(mask.shape[0], bottom + 1)
+            defects = np.zeros((pad_bottom - pad_top, pad_right - pad_left), dtype=np.uint8)
+            defects[top - pad_top:bottom - pad_top, left - pad_left:right - pad_left] = accepted[labels]
+            defect_origin = (pad_left, pad_top)
     return OverflowMeasurement(
         int(silver_area),
         int(outside_values.sum()),
@@ -346,9 +373,10 @@ def measure_overflow(
         sum(region["area_px"] for region in regions),
         float(np.maximum(distances, 0).max()) if len(xs) else 0.0,
         regions,
-        mask.copy(),
+        mask.copy() if include_masks else None,
         outside,
         defects,
+        defect_origin,
     )
 
 
@@ -436,11 +464,11 @@ class ContinuityMeasurement:
     center_xy: tuple[float, float]
     sectors: list[dict[str, Any]]
     chips: list[dict[str, Any]]
-    chip_mask: np.ndarray
-    ring_mask: np.ndarray
-    silver_mask: np.ndarray
-    occlusion_mask: np.ndarray
-    missing_mask: np.ndarray
+    chip_mask: np.ndarray | None
+    ring_mask: np.ndarray | None
+    silver_mask: np.ndarray | None
+    occlusion_mask: np.ndarray | None
+    missing_mask: np.ndarray | None
 
     @property
     def is_disconnected(self) -> bool | None:
@@ -470,28 +498,58 @@ class ContinuityMeasurement:
         }
 
 
-def _union_masks(
+def _union_masks_with_bounds(
     instances: Iterable[Mapping[str, Any]], names: Iterable[str], shape: tuple[int, int]
-) -> tuple[np.ndarray, int]:
+) -> tuple[np.ndarray, int, tuple[int, int, int, int] | None]:
     wanted = {_key(name) for name in names}
     mask = np.zeros(shape, dtype=bool)
     count = 0
+    all_bounded = True
+    min_x, min_y = shape[1], shape[0]
+    max_x = max_y = 0
     for item in instances:
         if _key(str(item.get("class_name", ""))) not in wanted:
             continue
         candidate = item.get("mask")
         if not isinstance(candidate, np.ndarray):
             continue
-        if candidate.shape != shape:
-            raise ValueError("YOLO mask shape does not match the 2D crop")
         bounds = item.get("_mask_bbox")
-        if bounds is None:
-            mask |= candidate > 0
-        else:
+        if item.get("_mask_is_crop"):
+            if tuple(item.get("_mask_full_shape", ())) != shape or bounds is None:
+                raise ValueError("YOLO mask shape does not match the 2D crop")
             x, y, width, height = bounds
-            region = np.s_[y:y+height, x:x+width]
-            mask[region] |= candidate[region] > 0
+            if candidate.shape != (height, width):
+                raise ValueError("YOLO mask shape does not match the 2D crop")
+            mask[y:y+height, x:x+width] |= candidate > 0
+        else:
+            if candidate.shape != shape:
+                raise ValueError("YOLO mask shape does not match the 2D crop")
+            if bounds is None:
+                mask |= candidate > 0
+                all_bounded = False
+            else:
+                x, y, width, height = bounds
+                region = np.s_[y:y+height, x:x+width]
+                mask[region] |= candidate[region] > 0
+        if bounds is not None and width > 0 and height > 0:
+            min_x = min(min_x, int(x))
+            min_y = min(min_y, int(y))
+            max_x = max(max_x, int(x + width))
+            max_y = max(max_y, int(y + height))
         count += 1
+    if count == 0:
+        union_bounds: tuple[int, int, int, int] | None = (0, 0, 0, 0)
+    elif all_bounded:
+        union_bounds = (min_x, min_y, max_x - min_x, max_y - min_y) if max_x > min_x and max_y > min_y else (0, 0, 0, 0)
+    else:
+        union_bounds = None
+    return mask, count, union_bounds
+
+
+def _union_masks(
+    instances: Iterable[Mapping[str, Any]], names: Iterable[str], shape: tuple[int, int]
+) -> tuple[np.ndarray, int]:
+    mask, count, _ = _union_masks_with_bounds(instances, names, shape)
     return mask, count
 
 
@@ -501,19 +559,31 @@ class _MaskUnionCache:
         self.instances = tuple(instances)
         self.shape = shape
         self.unions = {}
+        self.union_bounds = {}
         self.component_cache = {}
 
     def union(self, names):
         key = tuple(sorted({_key(name) for name in names}))
         if key not in self.unions:
-            self.unions[key] = _union_masks(self.instances, key, self.shape)
+            mask, count, bounds = _union_masks_with_bounds(self.instances, key, self.shape)
+            self.unions[key] = (mask, count)
+            self.union_bounds[key] = bounds
         return self.unions[key]
 
     def components(self, name):
         key = _key(name)
         if key not in self.component_cache:
             mask, _ = self.union((name,))
-            x, y, width, height = cv2.boundingRect(mask.astype(np.uint8))
+            known_bounds = self.union_bounds.get((key,))
+            if known_bounds is not None:
+                bx, by, bw, bh = known_bounds
+                if bw > 0 and bh > 0:
+                    rx, ry, width, height = cv2.boundingRect(mask[by:by+bh, bx:bx+bw].astype(np.uint8))
+                    x, y = (bx + rx, by + ry) if width and height else (0, 0)
+                else:
+                    x = y = width = height = 0
+            else:
+                x, y, width, height = cv2.boundingRect(mask.astype(np.uint8))
             # Keep the global 2x2 CCL scan alignment and component order.
             left, top = x // 2 * 2, y // 2 * 2
             local = mask[top:y+height, left:x+width].astype(np.uint8)
@@ -534,6 +604,7 @@ def _measure_chip_component(
     chip_index: int,
     *,
     compact_masks: bool = False,
+    include_masks: bool = True,
     component_origin: tuple[int, int] = (0, 0),
     component_bounds: tuple[int, int, int, int] | None = None,
     component_area_px: int | None = None,
@@ -591,7 +662,6 @@ def _measure_chip_component(
     )
     missing_sectors = np.zeros(len(ring_counts), dtype=bool)
     sectors: list[dict[str, Any]] = []
-    local_missing_mask = np.zeros(local_ring.shape, dtype=bool)
     covered_count = valid_count = ignored_count = missing_count = 0
     for index in range(settings.sector_count):
         ring_px = valid_px = int(ring_counts[index])
@@ -629,20 +699,22 @@ def _measure_chip_component(
                 "status": status,
             }
         )
-    local_missing_mask[ring_y, ring_x] = (
-        missing_sectors[indices] & ~local_covered[ring_y, ring_x]
-    )
     local_chip = np.zeros(local_ring.shape, dtype=bool)
     left, top = max(outer_x1, ox), max(outer_y1, oy)
     right, bottom = min(outer_x2, ox + component.shape[1]), min(outer_y2, oy + component.shape[0])
     local_chip[top-outer_y1:bottom-outer_y1, left-outer_x1:right-outer_x1] = component[top-oy:bottom-oy, left-ox:right-ox]
-    masks = {
+    masks: dict[str, Any] = {
         "chip_mask": local_chip,
         "ring_mask": local_ring,
         "silver_mask": local_silver,
         "occlusion_mask": local_occlusion,
-        "missing_mask": local_missing_mask,
     }
+    if include_masks:
+        local_missing_mask = np.zeros(local_ring.shape, dtype=bool)
+        local_missing_mask[ring_y, ring_x] = (
+            missing_sectors[indices] & ~local_covered[ring_y, ring_x]
+        )
+        masks["missing_mask"] = local_missing_mask
     if compact_masks:
         masks["_mask_origin"] = (outer_x1, outer_y1)
     else:
@@ -673,7 +745,7 @@ def measure_continuity(
     instances: Iterable[Mapping[str, Any]],
     image_shape: Sequence[int],
     settings: ContinuitySettings,
-    *, mask_cache=None,
+    *, mask_cache=None, include_masks: bool = True,
 ) -> ContinuityMeasurement:
     shape = (int(image_shape[0]), int(image_shape[1]))
     cache = mask_cache or _MaskUnionCache(instances, shape)
@@ -705,6 +777,7 @@ def measure_continuity(
                 settings,
                 len(components) + 1,
                 compact_masks=True,
+                include_masks=include_masks,
                 component_origin=(x, y),
                 component_bounds=(x, y, width, height),
                 component_area_px=area,
@@ -712,22 +785,52 @@ def measure_continuity(
         )
     if not components:
         raise ValueError("no chip component reached min_chip_area_px")
-    # Allocate each public aggregate once instead of retaining five full-frame
-    # intermediates per chip and stacking all of them for logical_or.reduce.
-    mask_names = ("chip_mask", "ring_mask", "silver_mask", "occlusion_mask", "missing_mask")
-    merged = {name: np.zeros(shape, dtype=bool) for name in mask_names}
-    for item in components:
-        x, y = item["_mask_origin"]
-        height, width = item["ring_mask"].shape
-        for name in mask_names:
-            merged[name][y:y + height, x:x + width] |= item[name]
-    chip_mask, ring_mask, silver_mask, occlusion_mask, missing_mask = (
-        merged[name] for name in mask_names)
-    x0 = min(item['outer_bbox_xyxy'][0] for item in components)
-    y0 = min(item['outer_bbox_xyxy'][1] for item in components)
-    x1 = max(item['outer_bbox_xyxy'][2] for item in components)
-    y1 = max(item['outer_bbox_xyxy'][3] for item in components)
-    counted = [merged[name][y0:y1, x0:x1] for name in mask_names]
+    x0 = min(item["outer_bbox_xyxy"][0] for item in components)
+    y0 = min(item["outer_bbox_xyxy"][1] for item in components)
+    x1 = max(item["outer_bbox_xyxy"][2] for item in components)
+    y1 = max(item["outer_bbox_xyxy"][3] for item in components)
+    if include_masks:
+        mask_names = ("chip_mask", "ring_mask", "silver_mask", "occlusion_mask", "missing_mask")
+        merged = {name: np.zeros(shape, dtype=bool) for name in mask_names}
+        for item in components:
+            x, y = item["_mask_origin"]
+            height, width = item["ring_mask"].shape
+            for name in mask_names:
+                merged[name][y:y + height, x:x + width] |= item[name]
+        chip_mask, ring_mask, silver_mask, occlusion_mask, missing_mask = (
+            merged[name] for name in mask_names
+        )
+        counted = [merged[name][y0:y1, x0:x1] for name in mask_names[:4]]
+        chip_area_px = int(np.count_nonzero(counted[0]))
+        ring_area_px = int(np.count_nonzero(counted[1]))
+        silver_area_px = int(np.count_nonzero(counted[2]))
+        occluded_area_px = int(np.count_nonzero(counted[3]))
+        valid_area_px = int(np.count_nonzero(counted[1] & ~counted[3]))
+    else:
+        chip_mask = ring_mask = silver_mask = occlusion_mask = missing_mask = None
+        if len(components) == 1:
+            single = components[0]
+            chip_area_px = single["chip_area_px"]
+            ring_area_px = single["ring_area_px"]
+            silver_area_px = single["silver_area_px"]
+            occluded_area_px = single["occluded_area_px"]
+            valid_area_px = ring_area_px - occluded_area_px
+        else:
+            count_names = ("chip_mask", "ring_mask", "silver_mask", "occlusion_mask")
+            local_shape = (y1 - y0, x1 - x0)
+            merged_local = {name: np.zeros(local_shape, dtype=bool) for name in count_names}
+            for item in components:
+                x, y = item["_mask_origin"]
+                height, width = item["ring_mask"].shape
+                for name in count_names:
+                    merged_local[name][y - y0:y - y0 + height, x - x0:x - x0 + width] |= item[name]
+            chip_area_px = int(np.count_nonzero(merged_local["chip_mask"]))
+            ring_area_px = int(np.count_nonzero(merged_local["ring_mask"]))
+            silver_area_px = int(np.count_nonzero(merged_local["silver_mask"]))
+            occluded_area_px = int(np.count_nonzero(merged_local["occlusion_mask"]))
+            valid_area_px = int(np.count_nonzero(
+                merged_local["ring_mask"] & ~merged_local["occlusion_mask"]
+            ))
     centers = np.asarray([item["center_xy"] for item in components], dtype=float)
     weights = np.asarray([item["chip_area_px"] for item in components], dtype=float)
     center = tuple(map(float, np.average(centers, axis=0, weights=weights)))
@@ -741,11 +844,11 @@ def measure_continuity(
         for item in components
     ]
     return ContinuityMeasurement(
-        int(np.count_nonzero(counted[0])),
-        int(np.count_nonzero(counted[1])),
-        int(np.count_nonzero(counted[2])),
-        int(np.count_nonzero(counted[3])),
-        int(np.count_nonzero(counted[1] & ~counted[3])),
+        chip_area_px,
+        ring_area_px,
+        silver_area_px,
+        occluded_area_px,
+        valid_area_px,
         sum(item["covered_sector_count"] for item in components),
         sum(item["valid_sector_count"] for item in components),
         sum(item["ignored_sector_count"] for item in components),
@@ -1288,6 +1391,7 @@ def inspect_masks(
                 outward_length_px=int(expansion.get("outward_length_px", 20)),
                 min_chip_area_px=int(expansion.get("min_chip_area_px", 100)),
                 mask_cache=mask_cache,
+                include_masks=False,
             )
             overflow = {
                 "status": "overflow" if measurement.defect_area_px else "ok",
@@ -1338,6 +1442,7 @@ def inspect_masks(
                 silver_mask,
                 boundary,
                 overflow_settings(overflow_config),
+                include_masks=False,
             )
             overflow = {
                 "status": "overflow" if measurement.defect_area_px else "ok",
@@ -1372,7 +1477,8 @@ def inspect_masks(
     else:
         try:
             measurement = timed_call("silver_continuity_measure_ms", measure_continuity,
-                instances, shape, continuity_settings(continuity_config), mask_cache=mask_cache
+                instances, shape, continuity_settings(continuity_config),
+                mask_cache=mask_cache, include_masks=False,
             )
             disconnected = measurement.is_disconnected
             continuity = {

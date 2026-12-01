@@ -13,7 +13,7 @@ if str(PYTHON_ROOT) not in sys.path:
     # 允许直接以脚本方式运行 python/transport/bridge_server.py 时仍能导入 python 根包
     sys.path.insert(0, str(PYTHON_ROOT))
 
-from algorithm.runtime.timing import timing_context, timed_call, record_duration
+from algorithm.runtime.timing import _log_lock, timing_context, timed_call, record_duration
 from algorithm.runtime.config import load_runtime_config
 from transport.windows_worker_job import protect_worker_lifetime
 
@@ -56,7 +56,15 @@ class AlgorithmServer:
 
     def log(self, msg: str):
         # stdout 只输出一行 JSON 响应；日志必须走 stderr，避免 C# 解析失败。
-        print(msg, file=sys.stderr, flush=True)
+        with _log_lock:
+            print(msg, file=sys.stderr, flush=True)
+
+    def _log_lines(self, lines):
+        if not lines:
+            return
+        with _log_lock:
+            sys.stderr.write("\n".join(lines) + "\n")
+            sys.stderr.flush()
 
     def handle_init(self, req: Dict[str, Any]) -> Dict[str, Any]:
         init_start = time.perf_counter()

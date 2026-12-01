@@ -212,7 +212,7 @@ class JointProcessTests(unittest.TestCase):
         first = self.submit().result(20)
         second = self.submit().result(20)
         self.assertEqual(existing, self.inputs._blocks['depth'][1])
-        self.assertEqual(9, len(self.inputs._blocks))  # depth+gray+coarse mask+six source masks
+        self.assertEqual(4, len(self.inputs._blocks))  # depth+gray+coarse mask+packed source masks
         self.assertEqual(first['joint_measurement_worker']['pid'], second['joint_measurement_worker']['pid'])
         self.assertEqual(first['wire_measurements'], second['wire_measurements'])
 

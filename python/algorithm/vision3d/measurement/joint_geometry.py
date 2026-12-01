@@ -170,9 +170,7 @@ class JointGeometry:
         platform_diagnostics: Dict[str, Any] = {
             "status": "not_configured", "error": "platform_roi_offsets is empty",
             "boxes_2d": [], "polygons_3d_local": [],
-            "sampling_mask_3d_local": self._joint_ops._mask_geometry(
-                np.zeros(depth.shape, dtype=np.uint8), offset=(0, 0), epsilon=0.0
-            ),
+            "sampling_mask_3d_local": {"area_px": 0, "bounding_box": [], "contours": []},
         }
         try:
             if self.height_config.platform_roi_offsets:
@@ -189,13 +187,25 @@ class JointGeometry:
                 samples = timed_call("height_platform_samples_ms", platform_samples,
                                      depth, self.height_config, roi_mask, semantic_exclusion)
                 sampling_mask, roi_area, _ = samples
+                rx, ry, rw, rh = cv2.boundingRect(roi_mask)
+                if rw and rh:
+                    local_sampling = sampling_mask[ry:ry + rh, rx:rx + rw]
+                    candidate_points = int(np.count_nonzero(local_sampling))
+                    sampling_geometry = (
+                        {"area_px": 0, "bounding_box": [], "contours": []}
+                        if candidate_points == 0
+                        else self._joint_ops._mask_geometry(
+                            local_sampling, offset=(rx, ry), epsilon=0.0
+                        )
+                    )
+                else:
+                    candidate_points = 0
+                    sampling_geometry = {"area_px": 0, "bounding_box": [], "contours": []}
                 platform_diagnostics.update(
                     boxes_2d=boxes, polygons_3d_local=polygons,
                     roi_area_px=roi_area,
-                    candidate_points=int(np.count_nonzero(sampling_mask)),
-                    sampling_mask_3d_local=self._joint_ops._mask_geometry(
-                        sampling_mask, offset=(0, 0), epsilon=0.0
-                    ),
+                    candidate_points=candidate_points,
+                    sampling_mask_3d_local=sampling_geometry,
                 )
         except ValueError as exc:
             platform_diagnostics.update(status="invalid", error=str(exc))

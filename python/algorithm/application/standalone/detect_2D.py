@@ -82,6 +82,7 @@ class Detect2D:
                 self.chip_anomaly_config, self.model_paths
             )
             anomaly_load_timings = self.chip_anomaly_inspector.load()
+            warmup_timings = self._warmup_models()
         except Exception as exc:
             self.model = None
             self.chip_anomaly_inspector = None
@@ -90,7 +91,27 @@ class Detect2D:
         return {"ok": True, "cmd": "init_algorithm", "stage": "2d",
                 "message": "2D circle crop and segmentation model ready",
                 "timings": {"total_init_ms": self.elapsed_ms(start)},
-                "model_load_timings": {"YOLO": model_load_ms, **anomaly_load_timings}}
+                "model_load_timings": {"YOLO": model_load_ms, **anomaly_load_timings, **warmup_timings}}
+
+    def _warmup_models(self) -> Dict[str, float]:
+        timings: Dict[str, float] = {}
+        if callable(getattr(self.model, "predict", None)):
+            offsets = self.crop_config["detection_roi_offsets"]
+            radius = float(self.crop_config["circle_radius"])
+            width = max(32, int(round((offsets[2] - offsets[0]) * radius)))
+            height = max(32, int(round((offsets[3] - offsets[1]) * radius)))
+            dummy = np.zeros((height, width, 3), dtype=np.uint8)
+            started = time.perf_counter()
+            with redirect_stdout(io.StringIO()):
+                self._predict(dummy)
+            self._synchronize_model()
+            timings["YOLO_warmup"] = self.elapsed_ms(started)
+        warmup_inspector = getattr(self.chip_anomaly_inspector, "warmup", None)
+        if callable(warmup_inspector):
+            for name, value in warmup_inspector().items():
+                timings[f"{name}_warmup"] = value
+            self._synchronize_model()
+        return timings
 
     def _load_config(self, text: str) -> None:
         config = load_runtime_config(text, self.config_path)

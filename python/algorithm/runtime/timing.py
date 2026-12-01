@@ -7,7 +7,8 @@ import threading
 import time
 
 _context = ContextVar("bridge_timing", default=None)
-_log_lock = threading.Lock()
+_log_lock = threading.RLock()
+_METADATA_KEYS = ("phase", "board_id", "piece_id", "request_id", "log")
 
 
 class PipelineTimings(dict):
@@ -27,14 +28,43 @@ def cuda_sync_enabled():
     return _enabled("BRIDGE_TIMING_CUDA_SYNC") and _context.get() is not None
 
 
+def flush_log_lines(log, lines):
+    """Emit buffered timing lines atomically without interleaving across threads."""
+    if log is None or not lines:
+        return
+    batch = getattr(getattr(log, "__self__", None), "_log_lines", None)
+    with _log_lock:
+        if batch is not None:
+            try:
+                batch(lines)
+            except Exception:
+                pass
+        else:
+            for line in lines:
+                try:
+                    log(line)
+                except Exception:
+                    # A diagnostic sink must not change an inspection outcome.
+                    pass
+
+
 @contextmanager
 def timing_context(timings, *, phase, board_id=None, piece_id=None, request_id=None, log=None):
-    token = _context.set(dict(timings=timings, phase=phase, board_id=board_id,
-                              piece_id=piece_id, request_id=request_id, log=log))
+    log_enabled = log is not None and _enabled("BRIDGE_TIMING_LOG", "1")
+    buffer = [] if log_enabled else None
+    token = _context.set(dict(
+        timings=timings, phase=phase, board_id=board_id,
+        piece_id=piece_id, request_id=request_id, log=log,
+        log_enabled=log_enabled, buffer=buffer,
+        pid=os.getpid() if log_enabled else 0,
+        thread=threading.current_thread().name if log_enabled else "",
+    ))
     try:
         yield
     finally:
         _context.reset(token)
+        if buffer:
+            flush_log_lines(log, buffer)
 
 
 def current_timings():
@@ -45,19 +75,26 @@ def current_timings():
 def timing_metadata():
     """Copy request metadata for children, excluding the mutable timing totals."""
     context = _context.get()
-    return {key: value for key, value in context.items() if key != "timings"} if context else None
+    return {key: context[key] for key in _METADATA_KEYS} if context else None
 
 
 def note(event, **values):
     context = _context.get()
-    if context is None or context["log"] is None or not _enabled("BRIDGE_TIMING_LOG", "1"):
+    if context is None or not context["log_enabled"]:
         return
-    record = {key: context[key] for key in ("phase", "board_id", "piece_id", "request_id")}
-    record.update(event=event, pid=os.getpid(), thread=threading.current_thread().name,
-                  clock_ms=round(time.perf_counter() * 1000, 3), **values)
+    record = {
+        "phase": context["phase"],
+        "board_id": context["board_id"],
+        "piece_id": context["piece_id"],
+        "request_id": context["request_id"],
+        "event": event,
+        "pid": context["pid"],
+        "thread": context["thread"],
+        "clock_ms": round(time.perf_counter() * 1000, 3),
+        **values,
+    }
     try:
-        with _log_lock:
-            context["log"]("[TIMING] " + json.dumps(record, ensure_ascii=True, allow_nan=False))
+        context["buffer"].append("[TIMING] " + json.dumps(record, ensure_ascii=True, allow_nan=False))
     except Exception:
         # A diagnostic sink must not change an inspection outcome.
         pass

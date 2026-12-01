@@ -52,7 +52,11 @@ class Local2DTests(unittest.TestCase):
                                                         min_area_px=case % 6 + 1)
                     expected = reference_overflow(mask, boundary, settings)
                     actual = silver.measure_overflow(mask, boundary, settings)
+                    slim = silver.measure_overflow(mask, boundary, settings, include_masks=False)
                     self.assertEqual(actual.summary(), expected.summary())
+                    self.assertEqual(slim.summary(), expected.summary())
+                    self.assertIsNone(slim.silver_mask)
+                    self.assertIsNone(slim.outside_mask)
                     for name in ("silver_mask", "outside_mask", "defect_mask"):
                         np.testing.assert_array_equal(getattr(actual, name), getattr(expected, name))
 
@@ -158,7 +162,11 @@ class Local2DTests(unittest.TestCase):
                     self.assertEqual(str(actual_error.exception), str(expected_error))
                     continue
                 actual = silver.measure_continuity(instances, shape, config)
+                slim = silver.measure_continuity(instances, shape, config, include_masks=False)
                 self.assertEqual(actual.summary(), expected.summary())
+                self.assertEqual(slim.summary(), expected.summary())
+                self.assertEqual(slim.is_disconnected, expected.is_disconnected)
+                self.assertIsNone(slim.ring_mask)
                 for name in ["chip_mask", "ring_mask", "silver_mask", "occlusion_mask", "missing_mask"]:
                     np.testing.assert_array_equal(getattr(actual, name), getattr(expected, name))
 

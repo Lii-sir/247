@@ -94,6 +94,28 @@ class TimingTests(unittest.TestCase):
             self.assertIn(key, timings)
         self.assertEqual(timings["yolo_reported_inference_ms"], 2.0)
 
+    def test_batch_log_flush_prevents_interleaved_lines_across_threads(self):
+        from algorithm.runtime.timing import flush_log_lines
+        chunks = []
+        class Sink:
+            def _log_lines(self, lines):
+                chunks.append("\n".join(lines) + "\n")
+            def log(self, line):
+                chunks.append(line + "\n")
+        sink = Sink()
+        with patch.dict(os.environ, {"BRIDGE_TIMING_LOG": "1"}), ThreadPoolExecutor(max_workers=4) as pool:
+            def worker(idx):
+                with timing_context({}, phase="gpu", board_id=f"B{idx}", log=sink.log):
+                    for step in range(5):
+                        note("step", index=step)
+            list(pool.map(worker, range(8)))
+            flush_log_lines(sink.log, ["[TIMING] {\"event\": \"relayed\", \"n\": 1}",
+                                       "[TIMING] {\"event\": \"relayed\", \"n\": 2}"])
+        combined = "".join(chunks).splitlines()
+        self.assertEqual(len(combined), 8 * 5 + 2)
+        parsed = self.records(combined)
+        self.assertEqual(len(parsed), 42)
+
 
 if __name__ == "__main__":
     unittest.main()

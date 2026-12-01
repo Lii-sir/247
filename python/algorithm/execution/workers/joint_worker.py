@@ -19,40 +19,20 @@ def initialize(assignments, assignment_index, ready, warmup_gate, role="joint_me
 
 
 def run(payload):
-    from multiprocessing.shared_memory import SharedMemory
-    import numpy as np
     from algorithm.vision3d.measurement.height_measurement import HeightConfig
     from algorithm.runtime.timing import timing_context, measure
+    from algorithm.vision2d.instance_geometry import unpack_shared_payload
     arrays, handles, instances, timings, logs = {}, [], [], {}, []
     started = time.perf_counter()
     try:
         with timing_context(timings, phase="joint_measurement", **payload["metadata"], log=logs.append):
             with measure("joint_measurement_phase_ms"):
-                for name, descriptor in payload["arrays"].items():
-                    handle = SharedMemory(name=descriptor["name"])
-                    handles.append(handle)
-                    dtype, shape = np.dtype(descriptor["dtype"]), tuple(descriptor["shape"])
-                    if (len(shape) != 2 or any(type(n) is not int or n < 1 for n in shape)
-                            or dtype.kind not in "buif" or math.prod(shape)*dtype.itemsize > handle.size):
-                        raise ValueError("invalid joint shared-array descriptor")
-                    arrays[name] = np.ndarray(shape, dtype=dtype, buffer=handle.buf)
-                    arrays[name].setflags(write=False)
+                arrays, instances = unpack_shared_payload(
+                    payload, handles, compact_masks=False, label="joint shared-array"
+                )
                 y1, y2 = int(payload["piece"]["y1"]), int(payload["piece"]["y2"])
                 if not 0 <= y1 < y2 <= arrays["depth"].shape[0]:
                     raise ValueError("joint piece row bounds exceed shared board depth")
-                for record in payload["instances"]:
-                    item = dict(record["fields"])
-                    if "mask_key" in record:
-                        item["mask"] = arrays[record["mask_key"]]
-                    elif "empty_mask" in record:
-                        shape, dtype = record["empty_mask"]
-                        item["mask"] = np.empty(tuple(shape), dtype=np.dtype(dtype))
-                    else:
-                        item["mask"] = record.get("mask_value")
-                    if "wire_clean_key" in record:
-                        item["_wire_cleaned_mask"] = arrays[record["wire_clean_key"]]
-                        item["_wire_clean_source"] = item["mask"]
-                    instances.append(item)
                 _runtime.height_config = HeightConfig.from_dict(payload["height_config"])
                 _runtime.min_component_area = payload["min_component_area"]
                 _runtime.crop_roi = tuple(payload["crop_roi"])
@@ -70,8 +50,6 @@ def run(payload):
         error.__traceback__ = None
         return failure
     finally:
-        if "item" in locals():
-            item = None
         if "entry" in locals():
             entry = None
         instances.clear()
