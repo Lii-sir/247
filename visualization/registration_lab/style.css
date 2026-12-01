@@ -70,10 +70,15 @@ body { margin: 0; background: var(--bg); color: var(--text); }
 .sidebar {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
   position: sticky;
-  top: 82px;
+  top: 76px;
+  max-height: calc(100vh - 92px);
+  overflow-y: auto;
+  padding-right: 4px;
 }
+.sidebar::-webkit-scrollbar { width: 6px; }
+.sidebar::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 999px; }
 
 .workspace {
   display: flex;
@@ -205,11 +210,14 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 .primary:hover:not(:disabled) { color: #fff; background: var(--accent-hover); }
 
 .runbar {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius);
   padding: 12px 14px;
-  box-shadow: var(--shadow);
+  box-shadow: 0 -4px 12px rgba(15, 35, 45, 0.06);
 }
 .runbar p { font-size: 12px; color: var(--text-muted); margin: 8px 0 0; }
 .runbar p.error { color: var(--danger); }
@@ -420,7 +428,8 @@ pre {
 }
 @media (max-width: 820px) {
   .layout { display: flex; flex-direction: column; padding: 12px; }
-  .sidebar { position: static; width: 100%; }
+  .sidebar { position: static; width: 100%; max-height: none; overflow-y: visible; padding-right: 0; }
+  .runbar { position: static; box-shadow: var(--shadow); }
   .topbar { padding: 0 16px; }
   .brand p { display: none; }
   #viewport { height: 360px; }

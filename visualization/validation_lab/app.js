@@ -8,12 +8,33 @@ const detectionTypes={manual_2d:'单片 2D',manual_piece_3d:'单片 3D',[pitchMo
 const actions={...detectionTypes,[pitchStart]:'启动 Pitch',delay:'延时触发'};
 const palette=[['addDetection','manual_2d'],['addPitch',pitchStart],['addDelay','delay']];
 const savedWorkflowKey='validation-lab.workflow-templates.v1';
+const workspaceViewKey='validation-lab.workspace-view.v1';
 const workflowFileFormat='validation-lab-workflow';
 const workflowVersion=2;
 const requestClock=new Intl.DateTimeFormat('zh-CN',{hour:'2-digit',minute:'2-digit',second:'2-digit',
  fractionalSecondDigits:3,hourCycle:'h23'});
 let nodeID=0, activeRun=null, cancelCountdown=null, refreshCards=[];
 const pendingPitchRuns=new Set();
+const optionalEl=id=>document.getElementById(id);
+function setWorkspaceView(view){
+ const workspace=document.querySelector?.('.workspace');
+ const target=['flow','report','split'].includes(view)?view:'split';
+ if(workspace)workspace.dataset.view=target;
+ for(const [id,name] of [['tabFlow','flow'],['tabReport','report'],['tabSplit','split']]){
+  const btn=optionalEl(id);if(!btn)continue;
+  const active=name===target;
+  btn.classList?.toggle?.('active',active);
+  btn.setAttribute?.('aria-selected',String(active));
+ }
+ if(target!=='flow'){const badge=optionalEl('reportBadge');if(badge)badge.hidden=true;}
+ try{window.localStorage?.setItem?.(workspaceViewKey,target);}catch{}
+}
+function notifyReportUpdated(){
+ const workspace=document.querySelector?.('.workspace');
+ if(workspace?.dataset?.view==='flow'){
+  const badge=optionalEl('reportBadge');if(badge)badge.hidden=false;
+ }
+}
 async function api(url,options){
  const response=await fetch(url,options);
  if(response.ok)return response.json();
@@ -75,12 +96,14 @@ function showWorkflow(id,group){
  $('summary').textContent=`${group.title} · ${workflowStatus[group.status]} · ${group.boards} 板 · ${group.runs} 个检测请求`+
    (Number.isFinite(group.total_wall_ms)?` · 总耗时 ${(group.total_wall_ms/1000).toFixed(2)} 秒`:'')+
   (group.error?'\n'+group.error:'');
+ notifyReportUpdated();
 }
 function showResult(id,job){
  const r=job.result;
  const artifactErrors=r?.artifact_errors||{};
  links(id,false,artifactErrors);$('resultEmpty').hidden=true;$('report').hidden=!!artifactErrors['report.html'];
  if(!$('report').hidden)$('report').src='/runs/'+id+'/report.html';
+ notifyReportUpdated();
  const verdict=r?.product_is_ok===true?'OK':r?.product_is_ok===false?'NG':'未判定';
  $('summary').textContent=r?'板 '+r.board_id+' · '+(r.ok?'检测完成 · '+verdict:'检测请求失败')+' · '+r.pieces+'片 · '+(r.total_wall_ms/1000).toFixed(2)+'秒 · '+(r.model_reused?'复用已加载模型':'本次初始化模型')+(r.submission_mode==='paced'?' · 按间隔提交 '+r.request_interval_ms+'ms':r.submission_mode==='concurrent'?' · 并发提交':'')+(r.error?'\n'+r.error:'')+'\n输出：'+r.output_dir:'验证失败：'+(job.error||'未知错误');
  if(r?.submission_mode==='manual'){
@@ -696,9 +719,11 @@ for(const [id,mode] of palette){
  $(id).onclick=()=>addNode(target(mode));
  $(id).ondragstart=event=>{if(!$(id).disabled)event.dataTransfer.setData('text/plain',JSON.stringify({node:target(mode)}));};
 }
-$('flowCanvas').ondragover=event=>{if(!busy&&!uploading)event.preventDefault();};
+$('flowCanvas').ondragover=event=>{if(!busy&&!uploading){event.preventDefault();event.target.closest?.('[data-flow-id]')?.classList?.add?.('drag-over');}};
+$('flowCanvas').ondragleave=event=>{event.target.closest?.('[data-flow-id]')?.classList?.remove?.('drag-over');};
 $('flowCanvas').ondrop=event=>{
  event.preventDefault();
+ for(const item of $('flowNodes').children||[])item.classList?.remove?.('drag-over');
  if(busy||uploading)return;
  let data;
  try{data=JSON.parse(event.dataTransfer.getData('text/plain'));}catch{return;}
@@ -740,6 +765,26 @@ $('product').onchange=async()=>{
  }catch(e){$('product').value=config.product?.id||'';status(e.message,true);}
  finally{busy=false;renderFiles();}
 };
+for(const [id,view] of [['tabFlow','flow'],['tabReport','report'],['tabSplit','split']]){
+ const btn=optionalEl(id);if(btn)btn.onclick=()=>setWorkspaceView(view);
+}
+if(optionalEl('scrollToTop'))optionalEl('scrollToTop').onclick=()=>window.scrollTo?.({top:0,behavior:'smooth'});
+if(optionalEl('presetStandardFlow'))optionalEl('presetStandardFlow').onclick=()=>{
+ if(busy||uploading||!config)return;
+ const count=config?.piece_count||10;
+ const spec=count>1?'1-'+count:'1';
+ const board_id=$('board').value||'';
+ const preset=[
+  {mode:'manual_2d',board_id,piece_spec:spec},
+  {mode:pitchStart,board_id},
+  {mode:pitchMode,board_id,piece_spec:spec},
+ ];
+ if(workflow.length&&!window.confirm('生成标准「2D → Pitch → 3D」流程将替换当前画布，是否继续？'))return;
+ workflow.splice(0,workflow.length,...preset.map(node=>({...node,id:++nodeID,status:'待执行'})));
+ updateWorkflow();
+ status('已生成标准「全板 2D → 启动 Pitch → 全板 3D」流程。');
+};
+try{setWorkspaceView(window.localStorage?.getItem?.(workspaceViewKey)||'split');}catch{}
 api('/api/defaults').then(d=>{
  showConfig(d);
  renderFiles();status('就绪，请添加文件或载入项目样本。');

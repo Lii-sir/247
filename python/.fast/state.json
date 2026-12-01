@@ -1,0 +1,3114 @@
+{
+  "version": 1,
+  "command": [
+    "D:\\python_programs\\LXD_project\\247-likai\\.venv\\Scripts\\python.exe",
+    "-m",
+    "run_detection",
+    "--images-2d",
+    "D:\\python_programs\\LXD_project\\247-likai\\visualization\\output\\fast-anything-live-20261127-input\\2d",
+    "--depth",
+    "D:\\python_programs\\LXD_project\\247-likai\\demodatasets\\20261120\\1.png",
+    "--parallel",
+    "--timeout",
+    "90",
+    "--output-dir",
+    "D:\\python_programs\\LXD_project\\247-likai\\visualization\\output\\fast-anything-live-20261127-profile-algorithm"
+  ],
+  "lang": "python",
+  "runtime": "D:\\python_programs\\LXD_project\\247-likai\\.venv\\Scripts\\python.exe",
+  "base": ".",
+  "wall": 33.89732260000892,
+  "hotspots": [
+    {
+      "id": "algorithm.runtime.timing.timed_call",
+      "file": "algorithm/runtime/timing.py",
+      "line": 93,
+      "end_line": 95,
+      "name": "timed_call",
+      "qualname": "timed_call",
+      "module": "algorithm.runtime.timing",
+      "kind": "function",
+      "ncalls": 224,
+      "tottime": 0.1378927,
+      "cumtime": 30.8871335,
+      "share": 0.9111968477413575,
+      "portability": 0.63,
+      "score": 0.5740540140770553,
+      "blockers": [],
+      "warnings": [
+        "takes *args/**kwargs",
+        "calls measure, they get ported together with it",
+        "missing type hints, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "stage",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "function",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        }
+      ],
+      "returns": null,
+      "source": "def timed_call(stage, function, *args, **kwargs):\n    with measure(stage):\n        return function(*args, **kwargs)",
+      "calls": [
+        "measure"
+      ],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "algorithm.vision3d.alignment.registration.register_arrays",
+      "file": "algorithm/vision3d/alignment/registration.py",
+      "line": 413,
+      "end_line": 424,
+      "name": "register_arrays",
+      "qualname": "register_arrays",
+      "module": "algorithm.vision3d.alignment.registration",
+      "kind": "function",
+      "ncalls": 10,
+      "tottime": 0.0006678000000000001,
+      "cumtime": 15.257797,
+      "share": 0.4501180574065748,
+      "portability": 0.9,
+      "score": 0.4051062516659173,
+      "blockers": [],
+      "warnings": [
+        "calls affine_coordinate_context, they get ported together with it",
+        "missing type hints, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "gray",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "mask_2d",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "depth_piece",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "registration_config",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "affine_config",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "correction",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "operations",
+          "annotation": null,
+          "default": "None",
+          "kwonly": true
+        }
+      ],
+      "returns": null,
+      "source": "def register_arrays(gray, mask_2d, depth_piece, registration_config, affine_config, correction, *, operations=None):\n    \"\"\"Run coarse registration and affine refinement on one depth piece.\"\"\"\n    make_mask, coarse_registration, refine = (\n        (platform_mask_3d, register_platform_masks, refine_affine_registration)\n        if operations is None else operations\n    )\n    if isinstance(registration_config, dict):\n        registration_config = RegistrationConfig.from_dict(registration_config)\n    mask = timed_call(\"platform_mask_3d_ms\", make_mask, depth_piece, registration_config)\n    coarse = timed_call(\"coarse_registration_ms\", coarse_registration, mask_2d, mask, registration_config)\n    context = affine_coordinate_context(gray.shape, depth_piece.shape, correction)\n    return timed_call(\"affine_registration_ms\", refine, gray, depth_piece, coarse, affine_config, context=context)",
+      "calls": [
+        "affine_coordinate_context"
+      ],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "algorithm.vision2d.silver_inspection.inspect_masks",
+      "file": "algorithm/vision2d/silver_inspection.py",
+      "line": 1194,
+      "end_line": 1370,
+      "name": "inspect_masks",
+      "qualname": "inspect_masks",
+      "module": "algorithm.vision2d.silver_inspection",
+      "kind": "function",
+      "ncalls": 10,
+      "tottime": 0.0205367,
+      "cumtime": 6.6266813,
+      "share": 0.1954927643753863,
+      "portability": 1.0,
+      "score": 0.1954927643753863,
+      "blockers": [],
+      "warnings": [
+        "calls continuity_settings, measure_chip_expansion_overflow, overflow_settings, they get ported together with it"
+      ],
+      "params": [
+        {
+          "name": "instances",
+          "annotation": "Iterable[Mapping[str, Any]]",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "image_shape",
+          "annotation": "Sequence[int]",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "config",
+          "annotation": "Mapping[str, Any] | None",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "crop_box",
+          "annotation": "Sequence[int]",
+          "default": "(0, 0, 0, 0)",
+          "kwonly": true
+        },
+        {
+          "name": "circle",
+          "annotation": "Sequence[int] | None",
+          "default": "None",
+          "kwonly": true
+        },
+        {
+          "name": "image",
+          "annotation": "np.ndarray | None",
+          "default": "None",
+          "kwonly": true
+        },
+        {
+          "name": "target_gray",
+          "annotation": "np.ndarray | None",
+          "default": "None",
+          "kwonly": true
+        },
+        {
+          "name": "base_dir",
+          "annotation": "str | Path | None",
+          "default": "None",
+          "kwonly": true
+        },
+        {
+          "name": "prepared_boundary",
+          "annotation": "PreparedBoundary | None",
+          "default": "None",
+          "kwonly": true
+        }
+      ],
+      "returns": "dict[str, Any]",
+      "source": "def inspect_masks(\n    instances: Iterable[Mapping[str, Any]],\n    image_shape: Sequence[int],\n    config: Mapping[str, Any] | None,\n    *,\n    crop_box: Sequence[int] = (0, 0, 0, 0),\n    circle: Sequence[int] | None = None,\n    image: np.ndarray | None = None,\n    target_gray: np.ndarray | None = None,\n    base_dir: str | Path | None = None,\n    prepared_boundary: PreparedBoundary | None = None,\n) -> dict[str, Any]:\n    \"\"\"Run overflow and continuity checks on one YOLO result.\n\n    A missing boundary or a model without silver/chip masks is represented as\n    an explicit ``uncertain``/``not_configured`` status.  It is never silently\n    converted into a passing result.\n    \"\"\"\n    settings = dict(config or {})\n    overflow_config = settings.get(\"overflow\")\n    continuity_config = settings.get(\"continuity\")\n    overflow_enabled = isinstance(overflow_config, Mapping)\n    continuity_enabled = isinstance(continuity_config, Mapping)\n    if not overflow_enabled and not continuity_enabled:\n        return {\n            \"enabled\": False,\n            \"silver_overflow\": {\"status\": \"disabled\", \"is_ok\": None},\n            \"disconnection\": {\"status\": \"disabled\", \"is_ok\": None},\n        }\n\n    shape = (int(image_shape[0]), int(image_shape[1]))\n    overflow_config = dict(overflow_config or {})\n    continuity_config = dict(continuity_config or {})\n    raw_boundary = overflow_config.get(\"boundary\")\n    chip_expansion = (\n        isinstance(raw_boundary, Mapping)\n        and str(raw_boundary.get(\"mode\", \"\")).strip().casefold()\n        in {\"chip_expansion\", \"chip_expand\", \"chip\"}\n    )\n    if prepared_boundary is None:\n        prepared_boundary = prepare_boundary(\n            settings, crop_box=crop_box, circle=circle, image_shape=shape,\n            image=image, target_gray=target_gray, base_dir=base_dir)\n    boundary = prepared_boundary.boundary\n    boundary_error = prepared_boundary.error\n    calibration_missing = prepared_boundary.calibration_missing\n    boundary_within_crop = None\n    if boundary is not None:\n        try:\n            boundary.validate_image(shape)\n            boundary_within_crop = True\n        except ValueError:\n            boundary_within_crop = False\n    instances = list(instances)\n\n    mask_cache = _MaskUnionCache(instances, shape)\n\n    overflow: dict[str, Any]\n    if not overflow_enabled:\n        overflow = {\"status\": \"disabled\", \"is_ok\": None}\n    elif chip_expansion:\n        try:\n            expansion = raw_boundary or {}\n            measurement = measure_chip_expansion_overflow(\n                instances,\n                shape,\n                overflow_settings(overflow_config),\n                chip_class=str(expansion.get(\"chip_class\", \"chip\")),\n                outward_length_px=int(expansion.get(\"outward_length_px\", 20)),\n                min_chip_area_px=int(expansion.get(\"min_chip_area_px\", 100)),\n                mask_cache=mask_cache,\n            )\n            overflow = {\n                \"status\": \"overflow\" if measurement.defect_area_px else \"ok\",\n                \"is_ok\": not bool(measurement.defect_area_px),\n                \"boundary\": {\n                    \"mode\": \"chip_expansion\",\n                    \"chip_class\": str(expansion.get(\"chip_class\", \"chip\")),\n                    \"outward_length_px\": int(expansion.get(\"outward_length_px\", 20)),\n                    \"coordinate_system\": \"crop\",\n                },\n                \"measurement\": measurement.summary(),\n            }\n        except ValueError as exc:\n            overflow = {\n                \"status\": \"no_silver\" if str(exc).startswith(\"no silver\") else \"uncertain\",\n                \"is_ok\": None,\n                \"message\": str(exc),\n                \"boundary\": {\n                    \"mode\": \"chip_expansion\",\n                    \"chip_class\": str((raw_boundary or {}).get(\"chip_class\", \"chip\")),\n                    \"outward_length_px\": int((raw_boundary or {}).get(\"outward_length_px\", 20)),\n                },\n            }\n    elif boundary is None:\n        overflow = {\n            \"status\": \"not_configured\" if calibration_missing or not boundary_error else \"uncertain\",\n            \"is_ok\": None,\n            \"message\": boundary_error or \"silver overflow boundary is not configured\",\n            \"registration\": {\"method\": \"roi_inset\" if str((raw_boundary or {}).get(\"mode\", \"\")).strip().casefold() == \"roi_inset\" else \"sift_ransac\" if (raw_boundary or {}).get(\"calibration_path\") or (raw_boundary or {}).get(\"template_path\") else \"fixed_points\",\n                             \"status\": \"not_configured\" if calibration_missing else \"failed\", \"is_valid\": False,\n                             \"message\": boundary_error or \"silver overflow boundary is not configured\"},\n        }\n        if (boundary_error and isinstance(raw_boundary, Mapping)\n                and str(raw_boundary.get(\"mode\", \"\")).strip().casefold() != \"roi_inset\"\n                and raw_boundary.get(\"fallback_to_template_points\")):\n            overflow[\"registration\"].update({\"fallback_used\": True,\n                \"method\": \"template_points_fallback\", \"status\": \"fallback\"})\n    else:\n        try:\n            silver_mask, silver_count = timed_call(\"silver_mask_union_ms\", mask_cache.union,\n                (str(overflow_config.get(\"silver_class\", \"silver\")),),\n            )\n            if silver_count == 0 or not silver_mask.any():\n                raise ValueError(\n                    f\"no {overflow_config.get('silver_class', 'silver')} mask was detected\"\n                )\n            measurement = timed_call(\"silver_overflow_measure_ms\", measure_overflow,\n                silver_mask,\n                boundary,\n                overflow_settings(overflow_config),\n            )\n            overflow = {\n                \"status\": \"overflow\" if measurement.defect_area_px else \"ok\",\n                \"is_ok\": not bool(measurement.defect_area_px),\n                \"boundary\": {\n                    \"mode\": boundary.mode,\n                    \"points\": [list(point) for point in boundary.points],\n                    \"coordinate_system\": \"crop\",\n                    \"is_within_crop\": boundary_within_crop,\n                },\n                \"registration\": boundary.registration,\n                \"measurement\": timed_call(\"silver_overflow_summary_ms\", measurement.summary),\n            }\n        except ValueError as exc:\n            overflow = {\n                \"status\": \"no_silver\" if str(exc).startswith(\"no \") else \"uncertain\",\n                \"is_ok\": None,\n                \"message\": str(exc),\n                \"boundary\": {\n                    \"mode\": boundary.mode,\n                    \"points\": [list(point) for point in boundary.points],\n                    \"coordinate_system\": \"crop\",\n                    \"is_within_crop\": boundary_within_crop,\n                },\n                \"registration\": boundary.registration,\n            }\n        if boundary is not None and overflow.get(\"boundary\") is not None:\n            overflow[\"boundary\"][\"is_within_crop\"] = boundary_within_crop\n\n    if not continuity_enabled:\n        continuity = {\"status\": \"disabled\", \"is_ok\": None}\n    else:\n        try:\n            measurement = timed_call(\"silver_continuity_measure_ms\", measure_continuity,\n                instances, shape, continuity_settings(continuity_config), mask_cache=mask_cache\n            )\n            disconnected = measurement.is_disconnected\n            continuity = {\n                \"status\": (\n                    \"uncertain\"\n                    if disconnected is None\n                    else \"disconnected\"\n                    if disconnected\n                    else \"ok\"\n                ),\n                \"is_ok\": None if disconnected is None else not disconnected,\n                \"measurement\": timed_call(\"silver_continuity_summary_ms\", measurement.summary),\n            }\n        except ValueError as exc:\n            continuity = {\"status\": \"uncertain\", \"is_ok\": None, \"message\": str(exc)}\n\n    return {\n        \"enabled\": True,\n        \"silver_overflow\": overflow,\n        \"disconnection\": continuity,\n    }",
+      "calls": [
+        "continuity_settings",
+        "measure_chip_expansion_overflow",
+        "overflow_settings",
+        "prepare_boundary"
+      ],
+      "covered_by": null,
+      "owner": null,
+      "records": {
+        "PreparedBoundary": [
+          {
+            "name": "boundary",
+            "annotation": "Boundary | None",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "error",
+            "annotation": "str | None",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "calibration_missing",
+            "annotation": "bool",
+            "default": null,
+            "kwonly": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "algorithm.execution.workers.cpu_2d_worker.initialize",
+      "file": "algorithm/execution/workers/cpu_2d_worker.py",
+      "line": 9,
+      "end_line": 11,
+      "name": "initialize",
+      "qualname": "initialize",
+      "module": "algorithm.execution.workers.cpu_2d_worker",
+      "kind": "function",
+      "ncalls": 2,
+      "tottime": 6.5e-6,
+      "cumtime": 1.6146374,
+      "share": 0.04763318386684543,
+      "portability": 0.9,
+      "score": 0.04286986548016089,
+      "blockers": [],
+      "warnings": [
+        "missing type hints, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "assignments",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "assignment_index",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "ready",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "warmup_gate",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "role",
+          "annotation": null,
+          "default": "'cpu_2d'",
+          "kwonly": false
+        }
+      ],
+      "returns": null,
+      "source": "def initialize(assignments, assignment_index, ready, warmup_gate, role=\"cpu_2d\"):\n    bootstrap.initialize(assignments, assignment_index, ready, warmup_gate, role,\n                         (\"algorithm.vision2d.silver_inspection\", \"algorithm.vision2d.instance_geometry\"))",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "algorithm.vision2d.silver_inspection.measure_overflow",
+      "file": "algorithm/vision2d/silver_inspection.py",
+      "line": 289,
+      "end_line": 335,
+      "name": "measure_overflow",
+      "qualname": "measure_overflow",
+      "module": "algorithm.vision2d.silver_inspection",
+      "kind": "function",
+      "ncalls": 10,
+      "tottime": 1.1830157,
+      "cumtime": 3.3367681,
+      "share": 0.09843751199391547,
+      "portability": 0.4,
+      "score": 0.03937500479756619,
+      "blockers": [],
+      "warnings": [
+        "already uses np, less to gain"
+      ],
+      "params": [
+        {
+          "name": "mask",
+          "annotation": "np.ndarray",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "boundary",
+          "annotation": "Boundary",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "settings",
+          "annotation": "OverflowSettings",
+          "default": null,
+          "kwonly": false
+        }
+      ],
+      "returns": "OverflowMeasurement",
+      "source": "def measure_overflow(\n    mask: np.ndarray, boundary: Boundary, settings: OverflowSettings\n) -> OverflowMeasurement:\n    if mask.ndim != 2 or mask.dtype != np.bool_:\n        raise ValueError(\"silver mask must be a 2D boolean array\")\n    # The allowed polygon may extend beyond the detection ROI. Evaluate the\n    # observed mask pixels against the full polygon without clipping its edges.\n    ys, xs = np.nonzero(mask)\n    distances = np.empty(len(xs), dtype=np.float64)\n    for offset in range(0, len(xs), 100_000):\n        stop = offset + 100_000\n        distances[offset:stop] = boundary.signed_distance(\n            np.column_stack((xs[offset:stop], ys[offset:stop]))\n        )\n    outside = np.zeros(mask.shape, dtype=bool)\n    outside[ys, xs] = distances > EPSILON\n    candidates = np.zeros(mask.shape, dtype=np.uint8)\n    candidates[ys, xs] = distances > settings.tolerance_px + EPSILON\n    count, labels, stats, _ = cv2.connectedComponentsWithStats(candidates, 8)\n    accepted = np.zeros(count, dtype=bool)\n    maximum = np.zeros(count, dtype=np.float64)\n    if len(ys):\n        np.maximum.at(maximum, labels[ys, xs], np.maximum(distances, 0))\n    regions: list[dict[str, Any]] = []\n    for label in range(1, count):\n        x, y, width, height, area = map(int, stats[label])\n        if area >= settings.min_area_px:\n            accepted[label] = True\n            regions.append(\n                {\n                    \"area_px\": area,\n                    \"box_xyxy\": [x, y, x + width, y + height],\n                    \"max_outside_distance_px\": float(maximum[label]),\n                }\n            )\n    defects = accepted[labels]\n    return OverflowMeasurement(\n        int(len(xs)),\n        int(outside.sum()),\n        int(candidates.sum()),\n        int(defects.sum()),\n        float(np.maximum(distances, 0).max()) if len(xs) else 0.0,\n        regions,\n        mask.copy(),\n        outside,\n        defects,\n    )",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {
+        "Boundary": [
+          {
+            "name": "points",
+            "annotation": "tuple[tuple[float, float], ...]",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "mode",
+            "annotation": "str",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "registration",
+            "annotation": "dict[str, Any] | None",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "_rectangle_bounds",
+            "annotation": "tuple[float, float, float, float] | None",
+            "default": null,
+            "kwonly": false
+          }
+        ],
+        "OverflowMeasurement": [
+          {
+            "name": "silver_area_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "outside_area_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "candidate_area_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "defect_area_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "max_outside_distance_px",
+            "annotation": "float",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "regions",
+            "annotation": "list[dict[str, Any]]",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "silver_mask",
+            "annotation": "np.ndarray",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "outside_mask",
+            "annotation": "np.ndarray",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "defect_mask",
+            "annotation": "np.ndarray",
+            "default": null,
+            "kwonly": false
+          }
+        ],
+        "OverflowSettings": [
+          {
+            "name": "silver_class",
+            "annotation": "str",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "tolerance_px",
+            "annotation": "float",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "min_area_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "algorithm.vision2d.silver_inspection.measure_continuity",
+      "file": "algorithm/vision2d/silver_inspection.py",
+      "line": 648,
+      "end_line": 735,
+      "name": "measure_continuity",
+      "qualname": "measure_continuity",
+      "module": "algorithm.vision2d.silver_inspection",
+      "kind": "function",
+      "ncalls": 10,
+      "tottime": 0.3657697,
+      "cumtime": 2.8348653,
+      "share": 0.08363095025089841,
+      "portability": 0.36000000000000004,
+      "score": 0.03010714209032343,
+      "blockers": [],
+      "warnings": [
+        "already uses np, less to gain",
+        "calls _measure_chip_component, they get ported together with it",
+        "missing type hints, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "instances",
+          "annotation": "Iterable[Mapping[str, Any]]",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "image_shape",
+          "annotation": "Sequence[int]",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "settings",
+          "annotation": "ContinuitySettings",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "mask_cache",
+          "annotation": null,
+          "default": "None",
+          "kwonly": true
+        }
+      ],
+      "returns": "ContinuityMeasurement",
+      "source": "def measure_continuity(\n    instances: Iterable[Mapping[str, Any]],\n    image_shape: Sequence[int],\n    settings: ContinuitySettings,\n    *, mask_cache=None,\n) -> ContinuityMeasurement:\n    shape = (int(image_shape[0]), int(image_shape[1]))\n    cache = mask_cache or _MaskUnionCache(instances, shape)\n    chip, chip_count = cache.union((settings.chip_class,))\n    if chip_count == 0 or not chip.any():\n        raise ValueError(f\"no {settings.chip_class} mask was detected\")\n    silver, silver_count = cache.union((settings.silver_class,))\n    if silver_count == 0 or not silver.any():\n        raise ValueError(f\"no {settings.silver_class} mask was detected\")\n    occlusion, _ = cache.union(settings.occlusion_classes)\n    if settings.occlusion_dilation_px:\n        diameter = settings.occlusion_dilation_px * 2 + 1\n        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (diameter, diameter))\n        occlusion = cv2.dilate(occlusion.astype(np.uint8), kernel) > 0\n\n    count, labels, stats, (label_x, label_y) = cache.components(settings.chip_class)\n    components: list[dict[str, Any]] = []\n    for label in range(1, count):\n        area = int(stats[label, cv2.CC_STAT_AREA])\n        if area < settings.min_chip_area_px:\n            continue\n        x, y, width, height = map(int, stats[label, :4])\n        components.append(\n            _measure_chip_component(\n                labels[y-label_y:y-label_y+height, x-label_x:x-label_x+width] == label,\n                chip,\n                silver,\n                occlusion,\n                settings,\n                len(components) + 1,\n                compact_masks=True,\n                component_origin=(x, y),\n            )\n        )\n    if not components:\n        raise ValueError(\"no chip component reached min_chip_area_px\")\n    # Allocate each public aggregate once instead of retaining five full-frame\n    # intermediates per chip and stacking all of them for logical_or.reduce.\n    mask_names = (\"chip_mask\", \"ring_mask\", \"silver_mask\", \"occlusion_mask\", \"missing_mask\")\n    merged = {name: np.zeros(shape, dtype=bool) for name in mask_names}\n    for item in components:\n        x, y = item[\"_mask_origin\"]\n        height, width = item[\"ring_mask\"].shape\n        for name in mask_names:\n            merged[name][y:y + height, x:x + width] |= item[name]\n    chip_mask, ring_mask, silver_mask, occlusion_mask, missing_mask = (\n        merged[name] for name in mask_names)\n    x0 = min(item['outer_bbox_xyxy'][0] for item in components)\n    y0 = min(item['outer_bbox_xyxy'][1] for item in components)\n    x1 = max(item['outer_bbox_xyxy'][2] for item in components)\n    y1 = max(item['outer_bbox_xyxy'][3] for item in components)\n    counted = [merged[name][y0:y1, x0:x1] for name in mask_names]\n    centers = np.asarray([item[\"center_xy\"] for item in components], dtype=float)\n    weights = np.asarray([item[\"chip_area_px\"] for item in components], dtype=float)\n    center = tuple(map(float, np.average(centers, axis=0, weights=weights)))\n    chips = [\n        {\n            key: value\n            for key, value in item.items()\n            if key\n            not in {\"chip_mask\", \"ring_mask\", \"silver_mask\", \"occlusion_mask\", \"missing_mask\", \"_mask_origin\"}\n        }\n        for item in components\n    ]\n    return ContinuityMeasurement(\n        int(np.count_nonzero(counted[0])),\n        int(np.count_nonzero(counted[1])),\n        int(np.count_nonzero(counted[2])),\n        int(np.count_nonzero(counted[3])),\n        int(np.count_nonzero(counted[1] & ~counted[3])),\n        sum(item[\"covered_sector_count\"] for item in components),\n        sum(item[\"valid_sector_count\"] for item in components),\n        sum(item[\"ignored_sector_count\"] for item in components),\n        sum(item[\"missing_sector_count\"] for item in components),\n        center,\n        [sector for item in components for sector in item[\"sectors\"]],\n        chips,\n        chip_mask,\n        ring_mask,\n        silver_mask,\n        occlusion_mask,\n        missing_mask,\n    )",
+      "calls": [
+        "_measure_chip_component"
+      ],
+      "covered_by": null,
+      "owner": null,
+      "records": {
+        "ContinuityMeasurement": [
+          {
+            "name": "chip_area_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "ring_area_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "silver_area_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "occluded_area_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "valid_area_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "covered_sector_count",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "valid_sector_count",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "ignored_sector_count",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "missing_sector_count",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "center_xy",
+            "annotation": "tuple[float, float]",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "sectors",
+            "annotation": "list[dict[str, Any]]",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "chips",
+            "annotation": "list[dict[str, Any]]",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "chip_mask",
+            "annotation": "np.ndarray",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "ring_mask",
+            "annotation": "np.ndarray",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "silver_mask",
+            "annotation": "np.ndarray",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "occlusion_mask",
+            "annotation": "np.ndarray",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "missing_mask",
+            "annotation": "np.ndarray",
+            "default": null,
+            "kwonly": false
+          }
+        ],
+        "ContinuitySettings": [
+          {
+            "name": "silver_class",
+            "annotation": "str",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "chip_class",
+            "annotation": "str",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "occlusion_classes",
+            "annotation": "tuple[str, ...]",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "outward_length_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "sector_count",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "min_sector_silver_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "min_sector_coverage",
+            "annotation": "float",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "min_valid_sector_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "occlusion_dilation_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "min_chip_area_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "min_visible_sector_ratio",
+            "annotation": "float",
+            "default": null,
+            "kwonly": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "algorithm.vision3d.measurement.height_measurement.fit_platform_plane",
+      "file": "algorithm/vision3d/measurement/height_measurement.py",
+      "line": 114,
+      "end_line": 134,
+      "name": "fit_platform_plane",
+      "qualname": "fit_platform_plane",
+      "module": "algorithm.vision3d.measurement.height_measurement",
+      "kind": "function",
+      "ncalls": 10,
+      "tottime": 0.1082238,
+      "cumtime": 0.7836863000000001,
+      "share": 0.023119415926961553,
+      "portability": 0.4,
+      "score": 0.009247766370784621,
+      "blockers": [],
+      "warnings": [
+        "already uses np, less to gain",
+        "calls _fit_plane_points, _valid_depth, they get ported together with it"
+      ],
+      "params": [
+        {
+          "name": "depth",
+          "annotation": "np.ndarray",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "config",
+          "annotation": "HeightConfig",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "roi_mask",
+          "annotation": "np.ndarray",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "exclude_mask",
+          "annotation": "np.ndarray | None",
+          "default": "None",
+          "kwonly": false
+        }
+      ],
+      "returns": "Dict[str, Any]",
+      "source": "def fit_platform_plane(\n    depth: np.ndarray,\n    config: HeightConfig,\n    roi_mask: np.ndarray,\n    exclude_mask: np.ndarray | None = None,\n) -> Dict[str, Any]:\n    \"\"\"Fit only inside perspective-mapped platform ROIs, excluding YOLO masks.\"\"\"\n    if np.asarray(roi_mask).shape != depth.shape:\n        raise ValueError(\"platform roi_mask must have the same shape as depth\")\n    valid = (np.asarray(roi_mask) > 0) & _valid_depth(depth, config)\n    excluded_count = 0\n    if exclude_mask is not None:\n        if np.asarray(exclude_mask).shape != depth.shape:\n            raise ValueError(\"exclude_mask must have the same shape as depth\")\n        excluded_count = int(np.count_nonzero(valid & (exclude_mask > 0)))\n        valid &= exclude_mask == 0\n    ys, xs = np.nonzero(valid)\n    plane = _fit_plane_points(depth, xs, ys, config, \"wire_platform\")\n    plane.update(roi_area_px=int(np.count_nonzero(roi_mask)),\n                 excluded_pixel_count=excluded_count, candidate_points=int(len(xs)))\n    return plane",
+      "calls": [
+        "_fit_plane_points",
+        "_valid_depth"
+      ],
+      "covered_by": null,
+      "owner": null,
+      "records": {
+        "HeightConfig": [
+          {
+            "name": "platform_roi_offsets",
+            "annotation": "tuple[tuple[float, float, float, float], ...]",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "invalid_values",
+            "annotation": "tuple[int, ...]",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "gray_offset",
+            "annotation": "float",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "vertical_resolution_mm",
+            "annotation": "float",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "height_percentile",
+            "annotation": "float",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "plane_percentile",
+            "annotation": "float",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "plane_min_valid_points",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "max_wire_platform_height_mm",
+            "annotation": "float",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "max_solder_platform_height_mm",
+            "annotation": "float",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "max_solder_chip_height_mm",
+            "annotation": "float",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "chip_min_valid_points",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "thin_solder_end_ratio",
+            "annotation": "float",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "thin_solder_search_dilation_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "platform_local_ring_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "semantic_exclusion_dilation_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "wire_measurement_erode_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "thin_measurement_erode_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "bond_measurement_erode_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "thin_solder_measurement_erode_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "algorithm.vision3d.measurement.height_measurement.fit_chip_plane",
+      "file": "algorithm/vision3d/measurement/height_measurement.py",
+      "line": 176,
+      "end_line": 193,
+      "name": "fit_chip_plane",
+      "qualname": "fit_chip_plane",
+      "module": "algorithm.vision3d.measurement.height_measurement",
+      "kind": "function",
+      "ncalls": 10,
+      "tottime": 0.06499160000000001,
+      "cumtime": 0.7763847000000001,
+      "share": 0.022904012483859,
+      "portability": 0.4,
+      "score": 0.0091616049935436,
+      "blockers": [],
+      "warnings": [
+        "already uses np, less to gain",
+        "calls _fit_plane_points, _valid_depth, they get ported together with it"
+      ],
+      "params": [
+        {
+          "name": "depth",
+          "annotation": "np.ndarray",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "chip_mask",
+          "annotation": "np.ndarray",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "config",
+          "annotation": "HeightConfig",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "exclude_mask",
+          "annotation": "np.ndarray | None",
+          "default": "None",
+          "kwonly": false
+        }
+      ],
+      "returns": "Dict[str, Any] | None",
+      "source": "def fit_chip_plane(\n    depth: np.ndarray,\n    chip_mask: np.ndarray,\n    config: HeightConfig,\n    exclude_mask: np.ndarray | None = None,\n) -> Dict[str, Any] | None:\n    \"\"\"Fit the chip top plane from the aligned chip segmentation mask.\"\"\"\n    valid = _valid_depth(depth, config)\n    mask = (np.asarray(chip_mask) > 0) & valid\n    if exclude_mask is not None:\n        exclusion = np.asarray(exclude_mask)\n        if exclusion.shape != depth.shape:\n            raise ValueError(\"exclude_mask must have the same shape as depth\")\n        mask &= exclusion == 0\n    ys, xs = np.nonzero(mask)\n    if len(xs) < config.chip_min_valid_points:\n        return None\n    return _fit_plane_points(depth, xs, ys, config, \"chip\", use_low_percentile=False)",
+      "calls": [
+        "_fit_plane_points",
+        "_valid_depth"
+      ],
+      "covered_by": null,
+      "owner": null,
+      "records": {
+        "HeightConfig": [
+          {
+            "name": "platform_roi_offsets",
+            "annotation": "tuple[tuple[float, float, float, float], ...]",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "invalid_values",
+            "annotation": "tuple[int, ...]",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "gray_offset",
+            "annotation": "float",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "vertical_resolution_mm",
+            "annotation": "float",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "height_percentile",
+            "annotation": "float",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "plane_percentile",
+            "annotation": "float",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "plane_min_valid_points",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "max_wire_platform_height_mm",
+            "annotation": "float",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "max_solder_platform_height_mm",
+            "annotation": "float",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "max_solder_chip_height_mm",
+            "annotation": "float",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "chip_min_valid_points",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "thin_solder_end_ratio",
+            "annotation": "float",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "thin_solder_search_dilation_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "platform_local_ring_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "semantic_exclusion_dilation_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "wire_measurement_erode_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "thin_measurement_erode_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "bond_measurement_erode_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "thin_solder_measurement_erode_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "algorithm.vision3d.alignment.registration.register_platform_masks",
+      "file": "algorithm/vision3d/alignment/registration.py",
+      "line": 88,
+      "end_line": 138,
+      "name": "register_platform_masks",
+      "qualname": "register_platform_masks",
+      "module": "algorithm.vision3d.alignment.registration",
+      "kind": "function",
+      "ncalls": 10,
+      "tottime": 0.0016634,
+      "cumtime": 0.6304436,
+      "share": 0.0185986252495303,
+      "portability": 0.4,
+      "score": 0.007439450099812121,
+      "blockers": [],
+      "warnings": [
+        "already uses np, less to gain"
+      ],
+      "params": [
+        {
+          "name": "mask_2d_scaled",
+          "annotation": "np.ndarray",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "mask_3d",
+          "annotation": "np.ndarray",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "config",
+          "annotation": "RegistrationConfig",
+          "default": null,
+          "kwonly": false
+        }
+      ],
+      "returns": "Dict[str, Any]",
+      "source": "def register_platform_masks(\n    mask_2d_scaled: np.ndarray,\n    mask_3d: np.ndarray,\n    config: RegistrationConfig,\n) -> Dict[str, Any]:\n    x0, y0, x1, y1 = config.roi_3d\n    sx0, sy0, sx1, sy1 = config.search_2d_scaled\n    template_bottom = min(y1, mask_3d.shape[0] - 20)\n    if x1 > mask_3d.shape[1] or template_bottom <= y0:\n        raise ValueError(\n            f\"registration.roi_3d does not fit depth piece shape {mask_3d.shape}\"\n        )\n    if sx1 > mask_2d_scaled.shape[1] or sy1 > mask_2d_scaled.shape[0]:\n        raise ValueError(\n            \"registration.search_2d_scaled does not fit the scaled 2D image: \"\n            f\"search={config.search_2d_scaled}, shape={mask_2d_scaled.shape}\"\n        )\n\n    template = mask_3d[y0:template_bottom, x0:x1]\n    search = mask_2d_scaled[sy0:sy1, sx0:sx1]\n    if search.shape[0] < template.shape[0] or search.shape[1] < template.shape[1]:\n        raise ValueError(\"2D registration search area is smaller than the 3D template\")\n    response = cv2.matchTemplate(search, template, cv2.TM_CCOEFF_NORMED)\n    _, score, _, (match_x, match_y) = cv2.minMaxLoc(response)\n    tx = float(x0 - (sx0 + match_x))\n    ty = float(y0 - (sy0 + match_y))\n    # Keep the historical 2x3 matrix for callers that consume tx/ty, but also\n    # publish a homogeneous matrix.  The latter is intentionally used by the\n    # streaming board path with warpPerspective so the registration contract\n    # can be upgraded to a true projective transform without changing the\n    # cached 2D result format.\n    homography_full = np.asarray(\n        [\n            [config.scale, 0.0, tx + config.scale * 0.0],\n            [0.0, config.scale, ty + config.scale * 0.0],\n            [0.0, 0.0, 1.0],\n        ],\n        dtype=np.float64,\n    )\n    return {\n        \"scale\": config.scale,\n        \"tx\": tx,\n        \"ty\": ty,\n        \"score\": float(score),\n        \"is_valid\": bool(score >= config.minimum_score),\n        \"matrix_2d_to_3d\": [\n            [config.scale, 0.0, tx],\n            [0.0, config.scale, ty],\n        ],\n        \"homography_2d_to_3d\": homography_full.tolist(),\n    }",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {
+        "RegistrationConfig": [
+          {
+            "name": "scale",
+            "annotation": "float",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "threshold_2d",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "roi_3d",
+            "annotation": "tuple[int, int, int, int]",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "search_2d_scaled",
+            "annotation": "tuple[int, int, int, int]",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "morphology_kernel_size",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "minimum_score",
+            "annotation": "float",
+            "default": null,
+            "kwonly": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "algorithm.vision2d.instance_geometry.mask_geometry",
+      "file": "algorithm/vision2d/instance_geometry.py",
+      "line": 35,
+      "end_line": 50,
+      "name": "mask_geometry",
+      "qualname": "mask_geometry",
+      "module": "algorithm.vision2d.instance_geometry",
+      "kind": "function",
+      "ncalls": 216,
+      "tottime": 0.034536199999999996,
+      "cumtime": 0.3978679,
+      "share": 0.011737443239835565,
+      "portability": 0.36000000000000004,
+      "score": 0.004225479566340804,
+      "blockers": [],
+      "warnings": [
+        "already uses np, less to gain",
+        "missing type hints, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "mask",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "offset",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "epsilon",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        }
+      ],
+      "returns": null,
+      "source": "def mask_geometry(mask, offset, epsilon):\n    source = np.asarray(mask)\n    binary = source if source.dtype == np.uint8 else (source > 0).astype(np.uint8)\n    area = int(cv2.countNonZero(binary))\n    if area == 0:\n        return {\"area_px\": 0, \"bounding_box\": [], \"contours\": []}\n    x, y, width, height = cv2.boundingRect(binary)\n    ox, oy = int(offset[0]), int(offset[1])\n    contours, _ = cv2.findContours(binary[y:y+height, x:x+width], cv2.RETR_EXTERNAL,\n                                  cv2.CHAIN_APPROX_SIMPLE, offset=(x, y))\n    serialized = []\n    for contour in contours:\n        approximate = cv2.approxPolyDP(contour, epsilon, closed=True).reshape(-1, 2)\n        if len(approximate) >= 3:\n            serialized.append([[int(point[0])+ox, int(point[1])+oy] for point in approximate])\n    return dict(area_px=area, bounding_box=[x+ox, y+oy, x+width+ox, y+height+oy], contours=serialized)",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "algorithm.vision3d.measurement.joint_geometry.JointGeometry._prepare_chip_regions",
+      "file": "algorithm/vision3d/measurement/joint_geometry.py",
+      "line": 302,
+      "end_line": 308,
+      "name": "_prepare_chip_regions",
+      "qualname": "JointGeometry._prepare_chip_regions",
+      "module": "algorithm.vision3d.measurement.joint_geometry",
+      "kind": "method",
+      "ncalls": 10,
+      "tottime": 0.010373300000000002,
+      "cumtime": 0.38707870000000005,
+      "share": 0.011419152614722976,
+      "portability": 0.36000000000000004,
+      "score": 0.004110894941300272,
+      "blockers": [],
+      "warnings": [
+        "already uses np, less to gain",
+        "missing type hints, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "chips",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "fill",
+          "annotation": null,
+          "default": "None",
+          "kwonly": true
+        }
+      ],
+      "returns": null,
+      "source": "    @staticmethod\n    def _prepare_chip_regions(chips, *, fill=None):\n        # Refresh once per piece; ownership workers never populate caches.\n        for chip in chips:\n            region = (fill or _filled_external_region)(chip[\"_mask_2d_array\"])\n            chip[\"_filled_chip_region_2d\"] = region\n            chip[\"_filled_chip_area_2d\"] = int(np.count_nonzero(region))",
+      "calls": [],
+      "covered_by": null,
+      "owner": "JointGeometry",
+      "records": {}
+    },
+    {
+      "id": "algorithm.execution.workers.registration_worker.run",
+      "file": "algorithm/execution/workers/registration_worker.py",
+      "line": 60,
+      "end_line": 97,
+      "name": "run",
+      "qualname": "run",
+      "module": "algorithm.execution.workers.registration_worker",
+      "kind": "function",
+      "ncalls": 10,
+      "tottime": 0.0055541,
+      "cumtime": 15.4163375,
+      "share": 0.4547951377137952,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "does I/O: multiprocessing.shared_memory.SharedMemory",
+        "not deterministic: time.perf_counter"
+      ],
+      "warnings": [
+        "already uses np, less to gain",
+        "missing type hints, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "payload",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        }
+      ],
+      "returns": null,
+      "source": "def run(payload):\n    from multiprocessing.shared_memory import SharedMemory\n    import numpy as np\n    from algorithm.runtime.timing import timing_context, measure\n    from algorithm.vision3d.alignment.registration import register_arrays\n    handles, arrays, timings, logs = [], {}, {}, []\n    started = time.perf_counter()\n    local = None\n    try:\n        with timing_context(timings, phase=\"registration\", **payload[\"metadata\"], log=logs.append):\n            with measure(\"registration_phase_ms\"):\n                for key, descriptor in payload[\"arrays\"].items():\n                    handle = SharedMemory(name=descriptor[\"name\"])\n                    handles.append(handle)\n                    dtype, shape = np.dtype(descriptor[\"dtype\"]), tuple(descriptor[\"shape\"])\n                    import math\n                    if len(shape) != 2 or any(type(n) is not int or n < 1 for n in shape) or dtype.kind not in \"ui\" or math.prod(shape)*dtype.itemsize > handle.size:\n                        raise ValueError(\"invalid registration shared-memory descriptor\")\n                    arrays[key] = np.ndarray(shape, dtype=dtype, buffer=handle.buf)\n                    arrays[key].setflags(write=False)\n                y1, y2 = payload[\"rows\"]\n                if not 0 <= y1 < y2 <= arrays[\"depth\"].shape[0]:\n                    raise ValueError(\"registration piece row bounds exceed shared depth\")\n                local = arrays[\"depth\"][y1:y2, :]\n                registration = register_arrays(arrays[\"gray\"], arrays[\"mask\"], local,\n                    payload[\"registration_config\"], payload[\"affine_config\"], payload[\"correction\"])\n        return dict(ok=True, result=registration, timings=timings, logs=logs,\n                    worker=_startup, started=started, finished=time.perf_counter())\n    except Exception as error:\n        failure = dict(ok=False, error=f\"{type(error).__name__}: {error}\", traceback=traceback.format_exc(),\n                       timings=timings, logs=logs, started=started, finished=time.perf_counter())\n        error.__traceback__ = None\n        return failure\n    finally:\n        local = None\n        arrays.clear()\n        for handle in handles:\n            handle.close()",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "algorithm.vision3d.alignment.registration.refine_affine_registration",
+      "file": "algorithm/vision3d/alignment/registration.py",
+      "line": 141,
+      "end_line": 343,
+      "name": "refine_affine_registration",
+      "qualname": "refine_affine_registration",
+      "module": "algorithm.vision3d.alignment.registration",
+      "kind": "function",
+      "ncalls": 10,
+      "tottime": 0.4006492,
+      "cumtime": 14.4739851,
+      "share": 0.42699493617222123,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "not deterministic: time.perf_counter"
+      ],
+      "warnings": [
+        "already uses np, less to gain",
+        "calls _affine_parameters_from_matrix, _affine_regions, _calibration_seed, they get ported together with it"
+      ],
+      "params": [
+        {
+          "name": "image_2d_gray",
+          "annotation": "np.ndarray",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "depth_piece",
+          "annotation": "np.ndarray",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "coarse_registration",
+          "annotation": "Dict[str, Any]",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "values",
+          "annotation": "Dict[str, Any] | None",
+          "default": "None",
+          "kwonly": false
+        },
+        {
+          "name": "context",
+          "annotation": "Dict[str, Any] | None",
+          "default": "None",
+          "kwonly": true
+        }
+      ],
+      "returns": "Dict[str, Any]",
+      "source": "def refine_affine_registration(\n    image_2d_gray: np.ndarray,\n    depth_piece: np.ndarray,\n    coarse_registration: Dict[str, Any],\n    values: Dict[str, Any] | None = None,\n    *, context: Dict[str, Any] | None = None,\n) -> Dict[str, Any]:\n    \"\"\"Dynamically fit one six parameter affine transform for one piece.\n\n    The optimizer follows the supplied ``register_affine_desktop_test.py``\n    calibration logic, but starts from the current coarse match and keeps all\n    parameters in memory.  It compares several spatial zones so a large flat\n    substrate cannot dominate the result.\n    \"\"\"\n    values = values or {}\n    result = dict(coarse_registration)\n    result[\"affine_valid\"] = False\n    result[\"is_valid\"] = False\n    result[\"affine_score_before\"] = None\n    result[\"affine_score_after\"] = None\n    result[\"affine_zone_losses\"] = []\n    result[\"affine_scoring_region_ids\"] = []\n    result.update(affine_function_evaluations=0, affine_score_calls=0,\n                  affine_score_total_ms=0., affine_score_mean_ms=0.,\n                  affine_optimizer_success=None, affine_optimizer_status=None,\n                  affine_stop_reason=\"not_started\")\n\n    if image_2d_gray.ndim != 2 or depth_piece.ndim != 2:\n        result[\"affine_error\"] = \"affine registration requires grayscale 2D and 2D depth arrays\"\n        return result\n    if image_2d_gray.size == 0 or depth_piece.size == 0:\n        result[\"affine_error\"] = \"affine registration received an empty image\"\n        return result\n\n    preview_scale = float(values.get(\"preview_scale\", 0.5))\n    if not 0 < preview_scale <= 1:\n        result[\"affine_error\"] = \"dynamic_affine.preview_scale must be in (0, 1]\"\n        return result\n    threshold = int(values.get(\"threshold_2d\", 50))\n    # Keep this at one by default to match the reference calibration. A\n    # caller can opt into a small closing kernel for noisier cameras.\n    kernel_size = int(values.get(\"morphology_kernel_size\", 1))\n    if kernel_size <= 0:\n        result[\"affine_error\"] = \"dynamic_affine.morphology_kernel_size must be positive\"\n        return result\n\n    source_mask = (image_2d_gray > threshold).astype(np.uint8)\n    source_mask = cv2.resize(\n        source_mask,\n        None,\n        fx=preview_scale,\n        fy=preview_scale,\n        interpolation=cv2.INTER_NEAREST,\n    )\n    target_mask = (depth_piece > 0).astype(np.uint8)\n    kernel = np.ones((kernel_size, kernel_size), dtype=np.uint8)\n    source_mask = cv2.morphologyEx(source_mask, cv2.MORPH_CLOSE, kernel)\n    target_mask = cv2.morphologyEx(target_mask, cv2.MORPH_CLOSE, kernel)\n    target_height, target_width = target_mask.shape\n\n    regions = _affine_regions(values.get(\"rois\"), target_width, target_height,\n                              values.get(\"selected_regions\"))\n    rois = [box for _, box in regions]\n    result[\"affine_scoring_region_ids\"] = [region_id for region_id, _ in regions]\n    if not rois:\n        result[\"affine_error\"] = f\"no valid affine scoring zones for depth shape {target_mask.shape}\"\n        return result\n    # Native warpAffine is the production default. ROI sampling preserves\n    # pixels but its coordinate arrays can cost more than the pixels saved.\n    score_mode = values.get(\"score_mode\", \"full\")\n    if score_mode not in {\"roi\", \"full\"}:\n        result[\"affine_error\"] = \"dynamic_affine.score_mode must be roi or full\"\n        return result\n    # remap uses signed-short coordinates. Preserve the former path for\n    # exceptional image sizes beyond that API's supported range.\n    if max(*source_mask.shape, target_height, target_width) >= 32767:\n        score_mode = \"full\"\n    if (cv2.__version__.split('.')[0] != '5' or not cv2.useOptimized()\n            or '*AVX2' not in cv2.getCPUFeaturesLine().split()):\n        # Only enable the optimized kernel on the validated CPU backend.\n        score_mode = \"full\"\n    result[\"affine_score_mode\"] = score_mode\n\n    initial_matrix = _registration_matrix(coarse_registration)\n    p0 = _affine_parameters_from_matrix(initial_matrix, preview_scale)\n    translation_delta = values.get(\"translation_delta\", [35.0, 25.0])\n    if not isinstance(translation_delta, (list, tuple)) or len(translation_delta) != 2:\n        translation_delta = [35.0, 25.0]\n    scale_delta = float(values.get(\"scale_delta\", 0.02))\n    shear_limit = float(values.get(\"shear_limit\", 0.02))\n    if scale_delta <= 0 or shear_limit <= 0:\n        result[\"affine_error\"] = \"dynamic affine bounds must be positive\"\n        return result\n    tx_delta, ty_delta = float(translation_delta[0]), float(translation_delta[1])\n    if tx_delta <= 0 or ty_delta <= 0:\n        result[\"affine_error\"] = \"dynamic_affine.translation_delta must be positive\"\n        return result\n\n    lower = np.asarray(\n        [\n            max(0.05, p0[0] - scale_delta),\n            max(0.05, p0[1] - scale_delta),\n            p0[2] - shear_limit,\n            p0[3] - shear_limit,\n            p0[4] - tx_delta,\n            p0[5] - ty_delta,\n        ],\n        dtype=np.float64,\n    )\n    upper = np.asarray(\n        [\n            p0[0] + scale_delta,\n            p0[1] + scale_delta,\n            p0[2] + shear_limit,\n            p0[3] + shear_limit,\n            p0[4] + tx_delta,\n            p0[5] + ty_delta,\n        ],\n        dtype=np.float64,\n    )\n    penalty_weight = float(values.get(\"penalty_weight\", 0.005))\n\n    cache_enabled = values.get(\"cache_enabled\", False)\n    if type(cache_enabled) is not bool:\n        raise ValueError(\"dynamic_affine.cache_enabled must be boolean\")\n    score = _AffineScore(source_mask, target_mask, rois, penalty_weight, shear_limit,\n                         score_mode=score_mode, cache_enabled=cache_enabled)\n\n    before, _ = score(p0, details=True)\n    calibration = values.get(\"calibration\", {})\n    if calibration is None:calibration = {}\n    if not isinstance(calibration, dict) or type(calibration.get(\"enabled\", False)) is not bool:\n        raise ValueError(\"dynamic_affine.calibration must contain a boolean enabled\")\n    start = p0.copy()\n    initial_score = before\n    initialization = dict(enabled=calibration.get(\"enabled\", False), source=\"coarse\", reason=\"disabled\",\n                          coarse_score=before, candidate_score=None, profile_valid=False)\n    if initialization[\"enabled\"]:\n        try:\n            candidate = _calibration_seed(calibration.get(\"profile\"), context, p0, preview_scale, lower, upper)\n        except ValueError as exc:\n            initialization[\"reason\"] = str(exc)\n        else:\n            candidate_score = score(candidate)\n            initialization.update(profile_valid=True, candidate_score=float(candidate_score) if np.isfinite(candidate_score) else None)\n            if np.isfinite(candidate_score) and candidate_score < before:\n                start, initial_score = candidate, candidate_score\n                source = (\"calibration_coarse_relative\" if calibration[\"profile\"][\"format\"] == \"affine_initializer_profile\"\n                          else \"calibration_linear\")\n                initialization.update(source=source, reason=\"candidate_improved_full_score\")\n            else:\n                initialization[\"reason\"] = \"candidate_did_not_improve_full_score\"\n    result.update(affine_initialization=initialization, affine_initial_parameters=start.tolist(),\n                  affine_initial_score=float(initial_score), affine_coarse_parameters=p0.tolist())\n    optimizer_calls_before = score.calls\n    optimizer_started = time.perf_counter()\n    stages, objectives = [], [score]\n    try:\n        optimized, stages, objectives, search_info = _search_affine(\n            score, start, p0, lower, upper, values, initial_score)\n        if search_info.get(\"fatal_error\"):\n            raise ValueError(search_info[\"fatal_error\"])\n    except (ValueError, RuntimeError, FloatingPointError) as exc:\n        result[\"affine_error\"] = str(exc)\n        result[\"affine_score_before\"] = before\n        result.update(affine_stop_reason=str(exc), affine_optimizer_success=False,\n            affine_function_evaluations=sum(stage[\"nfev\"] for stage in stages) if stages else max(0, score.calls-optimizer_calls_before))\n        result.update(_score_diagnostics(objectives))\n        result[\"affine_stages\"] = stages\n        return result\n\n    result[\"affine_optimization_pipeline_ms\"] = (time.perf_counter()-optimizer_started)*1000\n    result[\"affine_stages\"] = stages\n    result[\"affine_multiscale\"] = search_info\n    result[\"affine_budget\"] = search_info.get(\"budget\")\n    result[\"affine_optimizer_ms\"] = sum(stage[\"optimizer_ms\"] for stage in stages)\n    result[\"affine_function_evaluations\"] = sum(stage[\"nfev\"] for stage in stages)\n    result[\"affine_optimizer_success\"] = bool(optimized.success) if hasattr(optimized,\"success\") else None\n    result[\"affine_optimizer_status\"] = int(optimized.status) if hasattr(optimized,\"status\") else None\n    result[\"affine_stop_reason\"] = str(getattr(optimized,\"message\",\"optimizer did not report a stop reason\"))\n    after, losses = score(optimized.x, details=True)\n    result.update(_score_diagnostics(objectives))\n    matrix = _full_affine(optimized.x, preview_scale)\n    result[\"affine_valid\"] = bool(\n        np.all(np.isfinite(matrix))\n        and float(after) <= float(values.get(\"max_score\", 0.25))\n    )\n    result[\"affine_score_before\"] = float(before)\n    result[\"affine_score_after\"] = float(after)\n    result[\"affine_zone_losses\"] = [float(value) for value in losses]\n    result[\"affine_iterations\"] = sum(stage[\"iterations\"] for stage in stages)\n    result[\"affine_matrix_2d_to_3d\"] = matrix.tolist()\n    result[\"homography_2d_to_3d\"] = np.vstack(\n        [matrix, np.asarray([0.0, 0.0, 1.0])]\n    ).tolist()\n    result[\"matrix_2d_to_3d\"] = matrix.tolist()\n    result[\"scale\"] = float(np.mean([matrix[0, 0], matrix[1, 1]]))\n    result[\"tx\"] = float(matrix[0, 2])\n    result[\"ty\"] = float(matrix[1, 2])\n    # The coarse template score remains available as ``coarse_score``. The\n    # final validity is decided by the dynamically fitted affine quality.\n    result[\"is_valid\"] = bool(result[\"affine_valid\"])\n    return result",
+      "calls": [
+        "_affine_parameters_from_matrix",
+        "_affine_regions",
+        "_calibration_seed",
+        "_full_affine",
+        "_registration_matrix",
+        "_score_diagnostics",
+        "_search_affine"
+      ],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "algorithm.execution.workers.registration_worker.initialize",
+      "file": "algorithm/execution/workers/registration_worker.py",
+      "line": 13,
+      "end_line": 51,
+      "name": "initialize",
+      "qualname": "initialize",
+      "module": "algorithm.execution.workers.registration_worker",
+      "kind": "function",
+      "ncalls": 13,
+      "tottime": 0.0017660000000000004,
+      "cumtime": 13.708565700000005,
+      "share": 0.4044144094140461,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "writes global state",
+        "does I/O: os.environ, os.getpid, sys.stderr"
+      ],
+      "warnings": [
+        "missing type hints, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "assignments",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "assignment_index",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "ready",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "warmup_gate",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "role",
+          "annotation": null,
+          "default": "'registration'",
+          "kwonly": false
+        },
+        {
+          "name": "extra_imports",
+          "annotation": null,
+          "default": "()",
+          "kwonly": false
+        },
+        {
+          "name": "extra_info",
+          "annotation": null,
+          "default": "None",
+          "kwonly": false
+        }
+      ],
+      "returns": null,
+      "source": "def initialize(assignments, assignment_index, ready, warmup_gate, role=\"registration\", extra_imports=(), extra_info=None):\n    global _startup, _warmup_gate\n    try:\n        # Set before importing numerical libraries; no inherited model imports are allowed.\n        for key in (\"OPENBLAS_NUM_THREADS\", \"OMP_NUM_THREADS\", \"MKL_NUM_THREADS\"):\n            os.environ[key] = \"1\"\n        sys.stdout = sys.stderr  # Never write into the parent's JSON protocol stream.\n        with assignment_index.get_lock():\n            assigned = assignments[assignment_index.value]\n            assignment_index.value += 1\n        if assigned is not None:\n            from algorithm.execution.cpu_partition import set_cpus\n            set_cpus(assigned)\n        import cv2\n        import numpy\n        import scipy\n        from algorithm.vision3d.alignment import registration\n        from importlib import import_module\n        for name in extra_imports:\n            import_module(name)\n        cv2.setNumThreads(1)\n        if \"torch\" in sys.modules:\n            raise RuntimeError(\"registration worker imported Torch; use the model-free Bridge entry point\")\n        actual = None\n        if os.name == \"nt\":\n            from algorithm.execution.cpu_partition import current_cpus\n            actual = current_cpus()\n        _startup = dict(pid=os.getpid(), role=role, cpu_ids=actual, assigned_cpu_ids=assigned,\n                        executable=sys.executable, prefix=sys.prefix,\n                        opencv_threads=cv2.getNumThreads(), torch_loaded=False,\n                        native_threads={key: os.environ[key] for key in\n                                        (\"OPENBLAS_NUM_THREADS\", \"OMP_NUM_THREADS\", \"MKL_NUM_THREADS\")},\n                        numpy=numpy.__version__, scipy=scipy.__version__, opencv=cv2.__version__)\n        _startup.update(extra_info or {})\n        _warmup_gate = warmup_gate\n        ready.put(dict(ok=True, **_startup))\n    except BaseException as error:\n        ready.put(dict(ok=False, pid=os.getpid(), error=f\"{type(error).__name__}: {error}\"))\n        raise",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "algorithm.vision3d.alignment.registration._search_affine",
+      "file": "algorithm/vision3d/alignment/registration.py",
+      "line": 765,
+      "end_line": 837,
+      "name": "_search_affine",
+      "qualname": "_search_affine",
+      "module": "algorithm.vision3d.alignment.registration",
+      "kind": "function",
+      "ncalls": 10,
+      "tottime": 0.0004415000000000001,
+      "cumtime": 13.321705,
+      "share": 0.39300168798572,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "calls _run_affine_level, which writes global state"
+      ],
+      "warnings": [
+        "already uses np, less to gain",
+        "calls _optional_evaluation_limit, _run_affine_level, they get ported together with it",
+        "missing type hints, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "full",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "start",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "coarse",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "lower",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "upper",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "values",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "initial_score",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        }
+      ],
+      "returns": null,
+      "source": "def _search_affine(full, start, coarse, lower, upper, values, initial_score):\n    settings = values.get(\"multiscale\", {})\n    if settings is None:settings = {}\n    if not isinstance(settings,dict) or type(settings.get(\"enabled\",False)) is not bool:\n        raise ValueError(\"dynamic_affine.multiscale must contain a boolean enabled\")\n    enabled = settings.get(\"enabled\",False)\n    info = dict(enabled=enabled,applied=False,fallback_used=False,fallback_reason=None,solution_source=\"full\")\n    limit = _optional_evaluation_limit(values.get(\"maxfev\"),\"maxfev\")\n    budget = dict(limit=_optional_evaluation_limit(values.get(\"total_maxfev\"),\"total_maxfev\"),used=0)\n    stages,objectives = [],[full]\n    if not enabled:\n        optimized,stage = _run_affine_level(full,start,lower,upper,values,\"full\",values.get(\"maxiter\",35),maxfev=limit,budget=budget)\n        stages.append(stage)\n        info[\"fatal_error\"] = stage[\"error\"]\n        info[\"budget\"] = dict(budget,exhausted=budget[\"limit\"] is not None and budget[\"used\"]>=budget[\"limit\"])\n        return optimized,stages,objectives,info\n    scale = float(settings.get(\"search_scale\",.5))\n    ratio = float(settings.get(\"refine_window_ratio\",.25))\n    if not np.isfinite(scale) or not 0 < scale < 1 or not np.isfinite(ratio) or not 0 < ratio <= 1:\n        raise ValueError(\"multiscale search_scale must be (0,1); refine_window_ratio must be (0,1]\")\n    low = full.resized(scale)\n    objectives.append(low)\n    info.update(applied=True,solution_source=\"refine\",search_scale=scale)\n    searched,search_stage = _run_affine_level(low,start,lower,upper,values,\"search\",settings.get(\"search_maxiter\",15),\n        maxfev=settings.get(\"search_maxfev\") if settings.get(\"search_maxfev\") is not None else limit,budget=budget)\n    stages.append(search_stage)\n    reason = \"search_error\" if search_stage[\"error\"] else None\n    candidate = np.asarray(searched.x,dtype=float)\n    refined = searched\n    candidates = [(float(initial_score),start.copy(),\"initial\")]\n    if not reason and np.isfinite(candidate).all() and np.all(candidate>=lower) and np.all(candidate<=upper):\n        search_stage[\"full_score_after\"] = full(candidate)\n        radius = (upper-lower)*.5*ratio\n        fine_lower,fine_upper = np.maximum(lower,candidate-radius),np.minimum(upper,candidate+radius)\n        refined,refine_stage = _run_affine_level(full,candidate,fine_lower,fine_upper,values,\n            \"refine\",settings.get(\"refine_maxiter\",10),\n            maxfev=settings.get(\"refine_maxfev\") if settings.get(\"refine_maxfev\") is not None else limit,budget=budget)\n        stages.append(refine_stage)\n        parameters = np.asarray(refined.x,dtype=float)\n        if refine_stage[\"error\"] or not np.isfinite(parameters).all():\n            reason = \"refine_error\"\n        else:\n            after = full(parameters)\n            refine_stage[\"full_score_after\"] = after\n            if np.isfinite(after):candidates.append((float(after),parameters.copy(),\"refine\"))\n            margin = np.maximum((upper-lower)*1e-3,float(values.get(\"xtol\",1e-4))*2)\n            hit = ((parameters-fine_lower <= margin)&(fine_lower>lower+1e-12)) | ((fine_upper-parameters<=margin)&(fine_upper<upper-1e-12))\n            if not np.isfinite(after):reason=\"nonfinite_full_score\"\n            elif after > initial_score+1e-12:reason=\"full_score_worse_than_initial\"\n            elif after > float(values.get(\"max_score\",.25)):reason=\"full_score_above_threshold\"\n            elif np.any(hit):reason=\"refine_window_boundary\"\n    elif not reason:\n        reason = \"invalid_search_parameters\"\n    if reason:\n        info.update(fallback_used=True,fallback_reason=reason)\n        refined,fallback_stage = _run_affine_level(full,coarse,lower,upper,values,\"fallback\",values.get(\"maxiter\",35),maxfev=limit,budget=budget)\n        stages.append(fallback_stage)\n        if fallback_stage[\"skipped\"]:\n            info.update(fallback_used=False,fallback_not_run=\"total_evaluation_budget_exhausted\")\n        if fallback_stage[\"error\"] and len(candidates) == 1:\n            info[\"fatal_error\"] = fallback_stage[\"error\"]\n        if not fallback_stage[\"error\"] and np.isfinite(refined.x).all():\n            value = full(refined.x)\n            fallback_stage[\"full_score_after\"] = value\n            if np.isfinite(value):candidates.append((float(value),np.asarray(refined.x).copy(),\"fallback\"))\n    # Retain the best of actual full-resolution candidate/seed checks. A low\n    # resolution loss is never compared with any full-resolution loss.\n    _,parameters,source = min(candidates,key=lambda item:item[0])\n    info[\"solution_source\"] = source\n    info[\"budget\"] = dict(budget,exhausted=budget[\"limit\"] is not None and budget[\"used\"]>=budget[\"limit\"])\n    refined = OptimizeResult(x=parameters,nit=getattr(refined,\"nit\",0),nfev=getattr(refined,\"nfev\",0),\n        success=getattr(refined,\"success\",None),status=getattr(refined,\"status\",0),message=getattr(refined,\"message\",\"not reported\"))\n    return refined,stages,objectives,info",
+      "calls": [
+        "_optional_evaluation_limit",
+        "_run_affine_level"
+      ],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "algorithm.vision3d.alignment.registration._run_affine_level",
+      "file": "algorithm/vision3d/alignment/registration.py",
+      "line": 702,
+      "end_line": 762,
+      "name": "_run_affine_level",
+      "qualname": "_run_affine_level",
+      "module": "algorithm.vision3d.alignment.registration",
+      "kind": "function",
+      "ncalls": 10,
+      "tottime": 0.0019289,
+      "cumtime": 13.3211713,
+      "share": 0.3929859433793893,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "writes global state",
+        "not deterministic: time.perf_counter"
+      ],
+      "warnings": [
+        "already uses np, less to gain",
+        "calls _optional_evaluation_limit, they get ported together with it",
+        "missing type hints, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "score",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "start",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "lower",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "upper",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "values",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "name",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "maxiter",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "maxfev",
+          "annotation": null,
+          "default": "None",
+          "kwonly": true
+        },
+        {
+          "name": "budget",
+          "annotation": null,
+          "default": "None",
+          "kwonly": true
+        }
+      ],
+      "returns": null,
+      "source": "def _run_affine_level(score, start, lower, upper, values, name, maxiter, *, maxfev=None, budget=None):\n    started = time.perf_counter()\n    before_stats = score.diagnostics()\n    calls_before = score.calls\n    error = None\n    limit = _optional_evaluation_limit(maxfev,\"maxfev\")\n    remaining = None if budget is None or budget[\"limit\"] is None else max(0,budget[\"limit\"]-budget[\"used\"])\n    if remaining is not None:\n        limit = remaining if limit is None else min(limit,remaining)\n    best_value,best_params = np.inf,None\n    def objective(parameters):\n        nonlocal best_value,best_params\n        value = score(parameters)\n        point = np.asarray(parameters,dtype=float)\n        if (np.isfinite(value) and np.isfinite(point).all() and np.all(point>=lower)\n                and np.all(point<=upper) and value<best_value):\n            best_value,best_params = float(value),point.copy()\n        return value\n    skipped = limit == 0\n    if skipped:\n        optimized = OptimizeResult(x=start.copy(),nit=0,nfev=0,status=1,success=False,\n                                   message=\"total evaluation budget exhausted; stage not run\")\n    else:\n        options = dict(maxiter=int(maxiter),xtol=float(values.get(\"xtol\",1e-4)),ftol=float(values.get(\"ftol\",1e-4)))\n        if limit is not None:options[\"maxfev\"] = limit\n        try:\n            # Best-trial tracking is needed only for an active evaluation cap;\n            # avoid its extra per-call checks on the default unlimited path.\n            optimized = minimize(objective if limit is not None else score,start,\n                                 method=\"Powell\",bounds=list(zip(lower,upper)),options=options)\n        except (ValueError,RuntimeError,FloatingPointError) as exc:\n            error = str(exc)\n            optimized = OptimizeResult(x=start.copy(),nit=0,nfev=score.calls-calls_before,\n                                       status=-1,success=False,message=error)\n    observed_calls = score.calls-calls_before\n    if budget is not None:budget[\"used\"] += observed_calls\n    exhausted = skipped or getattr(optimized,\"status\",None) == 1 or (limit is not None and observed_calls>=limit)\n    returned = np.asarray(optimized.x,dtype=float).copy()\n    use_best = exhausted and best_params is not None\n    if use_best:\n        optimized = OptimizeResult(x=best_params.copy(),fun=best_value,nit=getattr(optimized,\"nit\",0),\n            nfev=getattr(optimized,\"nfev\",observed_calls),status=getattr(optimized,\"status\",1),\n            success=getattr(optimized,\"success\",False),message=getattr(optimized,\"message\",\"evaluation budget exhausted\"))\n    stage = dict(name=name,scale=score.scale,source_size=list(score.source.shape[::-1]),\n        target_size=list(score.target.shape[::-1]),nfev=int(getattr(optimized,\"nfev\",score.calls-calls_before)),\n        iterations=int(getattr(optimized,\"nit\",0) or 0),optimizer_ms=(time.perf_counter()-started)*1000,\n        success=bool(optimized.success) if hasattr(optimized,\"success\") else None,\n        status=int(optimized.status) if hasattr(optimized,\"status\") else None,\n        stop_reason=str(getattr(optimized,\"message\",\"not reported\")),error=error,\n        initial_parameters=start.tolist(),bounds=np.column_stack((lower,upper)).tolist(),\n        maxfev=limit,objective_calls=observed_calls,budget_exhausted=bool(exhausted),skipped=skipped,\n        optimizer_returned_parameters=returned.tolist(),used_best_observed=bool(use_best),\n        best_observed_score=float(best_value) if np.isfinite(best_value) else None)\n    own_score = getattr(optimized,\"fun\",None)\n    stage[\"objective_score_after\"] = float(own_score) if own_score is not None and np.isfinite(own_score) else None\n    after_stats = score.diagnostics()\n    stage.update(cache_hits=after_stats[\"affine_cache_hits\"]-before_stats[\"affine_cache_hits\"],\n        cache_misses=after_stats[\"affine_cache_misses\"]-before_stats[\"affine_cache_misses\"],\n        warp_evaluations=after_stats[\"affine_warp_evaluations\"]-before_stats[\"affine_warp_evaluations\"],\n        score_compute_ms=after_stats[\"affine_score_compute_ms\"]-before_stats[\"affine_score_compute_ms\"])\n    return optimized,stage",
+      "calls": [
+        "_optional_evaluation_limit"
+      ],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "algorithm.vision3d.alignment.registration._AffineScore.__call__",
+      "file": "algorithm/vision3d/alignment/registration.py",
+      "line": 621,
+      "end_line": 654,
+      "name": "__call__",
+      "qualname": "_AffineScore.__call__",
+      "module": "algorithm.vision3d.alignment.registration",
+      "kind": "method",
+      "ncalls": 1725,
+      "tottime": 0.3878795,
+      "cumtime": 13.104286,
+      "share": 0.38658764158549064,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "method (module-level functions and @staticmethods only for now)",
+        "not deterministic: time.perf_counter"
+      ],
+      "warnings": [
+        "already uses np, less to gain",
+        "calls _scaled_affine, _warp_affine_rois, they get ported together with it",
+        "missing type hints, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "self",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "parameters",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "details",
+          "annotation": null,
+          "default": "False",
+          "kwonly": false
+        }
+      ],
+      "returns": null,
+      "source": "    def __call__(self, parameters, details=False):\n        started = time.perf_counter()\n        self.calls += 1\n        key = tuple(float(v) for v in parameters)\n        if self.cache_enabled and key in self.cache:\n            self.hits += 1\n            value, zones = self.cache[key]\n        else:\n            self.misses += 1\n            compute_started = time.perf_counter()\n            matrix = _scaled_affine(parameters)\n            if self.ratios != (1.,1.,1.,1.):\n                sx,sy,tx,ty = self.ratios\n                matrix[:,0] /= sx\n                matrix[:,1] /= sy\n                matrix[0,:] *= tx\n                matrix[1,:] *= ty\n            if self.score_mode == \"roi\":\n                patches = _warp_affine_rois(self.source, matrix, self.rois, self.grids, self.target.shape[1])\n            else:\n                warped = cv2.warpAffine(self.source, matrix, (self.target.shape[1],self.target.shape[0]),\n                    dst=self._warp_buffer, flags=cv2.INTER_NEAREST,borderMode=cv2.BORDER_CONSTANT,borderValue=0)\n                patches = (warped[y0:y1,x0:x1] for x0,y0,x1,y1 in self.rois)\n            zones = tuple(float(np.count_nonzero(np.not_equal(patch, target, out=difference)) / target.size)\n                          for patch,target,difference in zip(patches,self.targets,self._difference_buffers))\n            penalty = self.penalty_weight * ((parameters[2]/max(self.shear_limit,1e-6))**2\n                                            +(parameters[3]/max(self.shear_limit,1e-6))**2)\n            value = float(np.mean(zones)+penalty)\n            self.warps += 1\n            self.compute_seconds += time.perf_counter()-compute_started\n            if self.cache_enabled and np.isfinite(value):\n                self.cache[key] = (value,zones)\n        self.seconds += time.perf_counter()-started\n        return (value,list(zones)) if details else value",
+      "calls": [
+        "_scaled_affine",
+        "_warp_affine_rois"
+      ],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "algorithm.execution.workers.joint_worker.initialize",
+      "file": "algorithm/execution/workers/joint_worker.py",
+      "line": 12,
+      "end_line": 18,
+      "name": "initialize",
+      "qualname": "initialize",
+      "module": "algorithm.execution.workers.joint_worker",
+      "kind": "function",
+      "ncalls": 7,
+      "tottime": 0.0002485,
+      "cumtime": 8.5189921,
+      "share": 0.25131755096190866,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "writes global state"
+      ],
+      "warnings": [
+        "missing type hints, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "assignments",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "assignment_index",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "ready",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "warmup_gate",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "role",
+          "annotation": null,
+          "default": "'joint_measurement'",
+          "kwonly": false
+        },
+        {
+          "name": "options",
+          "annotation": null,
+          "default": "None",
+          "kwonly": false
+        }
+      ],
+      "returns": null,
+      "source": "def initialize(assignments, assignment_index, ready, warmup_gate, role=\"joint_measurement\", options=None):\n    global _runtime\n    workers = (options or {}).get(\"instance_workers\", 1)\n    bootstrap.initialize(assignments, assignment_index, ready, warmup_gate, role,\n                         extra_imports=(\"algorithm.vision3d.measurement.joint_geometry\",), extra_info=dict(instance_workers=workers))\n    from algorithm.vision3d.measurement.joint_geometry import JointGeometry\n    _runtime = JointGeometry(workers)",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "algorithm.execution.workers.joint_worker.run",
+      "file": "algorithm/execution/workers/joint_worker.py",
+      "line": 21,
+      "end_line": 77,
+      "name": "run",
+      "qualname": "run",
+      "module": "algorithm.execution.workers.joint_worker",
+      "kind": "function",
+      "ncalls": 10,
+      "tottime": 0.06559340000000001,
+      "cumtime": 8.3002296,
+      "share": 0.24486387016294364,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "does I/O: multiprocessing.shared_memory.SharedMemory",
+        "not deterministic: time.perf_counter"
+      ],
+      "warnings": [
+        "already uses np, less to gain",
+        "missing type hints, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "payload",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        }
+      ],
+      "returns": null,
+      "source": "def run(payload):\n    from multiprocessing.shared_memory import SharedMemory\n    import numpy as np\n    from algorithm.vision3d.measurement.height_measurement import HeightConfig\n    from algorithm.runtime.timing import timing_context, measure\n    arrays, handles, instances, timings, logs = {}, [], [], {}, []\n    started = time.perf_counter()\n    try:\n        with timing_context(timings, phase=\"joint_measurement\", **payload[\"metadata\"], log=logs.append):\n            with measure(\"joint_measurement_phase_ms\"):\n                for name, descriptor in payload[\"arrays\"].items():\n                    handle = SharedMemory(name=descriptor[\"name\"])\n                    handles.append(handle)\n                    dtype, shape = np.dtype(descriptor[\"dtype\"]), tuple(descriptor[\"shape\"])\n                    if (len(shape) != 2 or any(type(n) is not int or n < 1 for n in shape)\n                            or dtype.kind not in \"buif\" or math.prod(shape)*dtype.itemsize > handle.size):\n                        raise ValueError(\"invalid joint shared-array descriptor\")\n                    arrays[name] = np.ndarray(shape, dtype=dtype, buffer=handle.buf)\n                    arrays[name].setflags(write=False)\n                y1, y2 = int(payload[\"piece\"][\"y1\"]), int(payload[\"piece\"][\"y2\"])\n                if not 0 <= y1 < y2 <= arrays[\"depth\"].shape[0]:\n                    raise ValueError(\"joint piece row bounds exceed shared board depth\")\n                for record in payload[\"instances\"]:\n                    item = dict(record[\"fields\"])\n                    if \"mask_key\" in record:\n                        item[\"mask\"] = arrays[record[\"mask_key\"]]\n                    elif \"empty_mask\" in record:\n                        shape, dtype = record[\"empty_mask\"]\n                        item[\"mask\"] = np.empty(tuple(shape), dtype=np.dtype(dtype))\n                    else:\n                        item[\"mask\"] = record.get(\"mask_value\")\n                    instances.append(item)\n                _runtime.height_config = HeightConfig.from_dict(payload[\"height_config\"])\n                _runtime.min_component_area = payload[\"min_component_area\"]\n                _runtime.crop_roi = tuple(payload[\"crop_roi\"])\n                _runtime.wire_rois = payload[\"wire_rois\"]\n                entry = {**payload[\"entry\"], \"instances\": instances}\n                result = _runtime.measure_registered_piece(payload[\"piece_id\"], entry, arrays[\"depth\"],\n                    payload[\"piece\"], payload[\"registration\"], payload[\"correction\"])\n                if \"torch\" in sys.modules:\n                    raise RuntimeError(\"3D measurement worker unexpectedly loaded Torch\")\n        return dict(ok=True, result=result, timings=timings, logs=logs, worker=bootstrap._startup,\n                    started=started, finished=time.perf_counter())\n    except Exception as error:\n        failure = dict(ok=False, error=f\"{type(error).__name__}: {error}\", traceback=traceback.format_exc(),\n                       timings=timings, logs=logs, started=started, finished=time.perf_counter())\n        error.__traceback__ = None\n        return failure\n    finally:\n        if \"item\" in locals():\n            item = None\n        if \"entry\" in locals():\n            entry = None\n        instances.clear()\n        arrays.clear()\n        for handle in handles:\n            handle.close()",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "algorithm.vision3d.measurement.joint_geometry.JointGeometry.measure_registered_piece",
+      "file": "algorithm/vision3d/measurement/joint_geometry.py",
+      "line": 36,
+      "end_line": 77,
+      "name": "measure_registered_piece",
+      "qualname": "JointGeometry.measure_registered_piece",
+      "module": "algorithm.vision3d.measurement.joint_geometry",
+      "kind": "method",
+      "ncalls": 10,
+      "tottime": 0.0011543,
+      "cumtime": 7.823654,
+      "share": 0.2308044824754962,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "method (module-level functions and @staticmethods only for now)"
+      ],
+      "warnings": [
+        "missing type hints, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "self",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "piece_id",
+          "annotation": "int",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "entry",
+          "annotation": "Dict[str, Any]",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "depth",
+          "annotation": "np.ndarray",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "piece",
+          "annotation": "Dict[str, Any]",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "registration",
+          "annotation": "Dict[str, Any]",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "pitch_correction",
+          "annotation": "Dict[str, Any] | None",
+          "default": "None",
+          "kwonly": false
+        }
+      ],
+      "returns": "Dict[str, Any]",
+      "source": "    def measure_registered_piece(self, piece_id: int, entry: Dict[str, Any],\n                                 depth: np.ndarray, piece: Dict[str, Any],\n                                 registration: Dict[str, Any],\n                                 pitch_correction: Dict[str, Any] | None = None) -> Dict[str, Any]:\n        \"\"\"Consume the fitted matrix; own all mapped masks and measurement outputs.\"\"\"\n        y1, y2 = int(piece[\"y1\"]), int(piece[\"y2\"])\n        local_depth = depth[y1:y2]\n        aligned_masks = timed_call(\"mask_alignment_ms\", self._align_instances,\n            entry[\"instances\"], local_depth.shape, registration, entry.get(\"crop_box\", self.crop_roi))\n        options = {\"height_order\": entry[\"height_order\"]} if \"height_order\" in entry else {}\n        measurement = timed_call(\"height_measurement_ms\", self._measure_piece,\n            local_depth,\n            aligned_masks,\n            registration,\n            crop_box=entry.get(\"crop_box\", self.crop_roi),\n            circle=entry.get(\"circle\"),\n            **options,\n        )\n        public_masks = timed_call(\"public_3d_geometry_ms\", lambda: [self._public_instance(item) for item in aligned_masks])\n        result = timed_call(\"height_points_to_board_ms\", self._joint_ops.height_points_to_board, {\n            \"piece_id\": piece_id,\n            \"image_2d_size\": entry[\"image_shape\"],\n            \"crop_2d\": list(entry.get(\"crop_box\", self.crop_roi)),\n            \"wire_rois_2d\": [list(roi) for roi in entry.get(\"roi_boxes\", self.wire_rois)],\n            \"wire_roi_checks\": entry.get(\"wire_roi_checks\", []),\n            \"depth_start_row\": y1,\n            \"depth_end_row\": y2,\n            \"pitch_correction\": pitch_correction or {},\n            \"depth_coordinate_space\": (piece.get(\"depth_coordinate_space\")\n                                       or self._joint_ops.depth_coordinate_space(pitch_correction or {})),\n            \"registration\": registration,\n            \"is_ok\": bool(\n                measurement[\"is_ok\"]\n                and all(item.get(\"is_ok\") is True for item in entry.get(\"wire_roi_checks\", []))\n            ),\n            \"reference_planes\": measurement[\"reference_planes\"],\n            \"wire_measurements\": measurement[\"wire_measurements\"],\n            \"solder_measurements\": measurement[\"solder_measurements\"],\n            \"masks\": public_masks,\n            **{key: measurement[key] for key in (\"defect_checks_3d\", \"first_ng_check\") if key in measurement},\n        })\n        return self.finalize_joint_piece(result, entry)",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "algorithm.execution.workers.cpu_2d_worker.run",
+      "file": "algorithm/execution/workers/cpu_2d_worker.py",
+      "line": 34,
+      "end_line": 77,
+      "name": "run",
+      "qualname": "run",
+      "module": "algorithm.execution.workers.cpu_2d_worker",
+      "kind": "function",
+      "ncalls": 10,
+      "tottime": 0.004996200000000001,
+      "cumtime": 7.1586312,
+      "share": 0.2111857412596391,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "does I/O: multiprocessing.shared_memory.SharedMemory",
+        "not deterministic: time.perf_counter"
+      ],
+      "warnings": [
+        "already uses np, less to gain",
+        "calls compute, they get ported together with it",
+        "missing type hints, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "payload",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        }
+      ],
+      "returns": null,
+      "source": "def run(payload):\n    import math\n    from multiprocessing.shared_memory import SharedMemory\n    import numpy as np\n    from algorithm.runtime.timing import timing_context, measure\n    arrays, handles, instances, timings, logs = {}, [], [], {}, []\n    started = time.perf_counter()\n    try:\n        with timing_context(timings, phase=\"cpu_2d\", **payload[\"metadata\"], log=logs.append):\n            with measure(\"cpu_2d_phase_ms\"):\n                for name, descriptor in payload[\"arrays\"].items():\n                    handle = SharedMemory(name=descriptor[\"name\"])\n                    handles.append(handle)\n                    shape, dtype = tuple(descriptor[\"shape\"]), np.dtype(descriptor[\"dtype\"])\n                    if len(shape) != 2 or any(type(n) is not int or n < 1 for n in shape) or dtype.kind not in \"buif\" or math.prod(shape)*dtype.itemsize > handle.size:\n                        raise ValueError(\"invalid 2D shared-mask descriptor\")\n                    arrays[name] = np.ndarray(shape, dtype=dtype, buffer=handle.buf)\n                    arrays[name].setflags(write=False)\n                for record in payload[\"instances\"]:\n                    item = dict(record[\"fields\"])\n                    if \"mask_key\" in record:\n                        item[\"mask\"] = arrays[record[\"mask_key\"]]\n                    elif \"empty_mask\" in record:\n                        shape, dtype = record[\"empty_mask\"]\n                        item[\"mask\"] = np.empty(tuple(shape), dtype=np.dtype(dtype))\n                    else:\n                        item[\"mask\"] = record.get(\"mask_value\")\n                    instances.append(item)\n                result = compute(instances, payload[\"shape\"], payload[\"settings\"], payload[\"crop_box\"],\n                    payload[\"circle\"], payload[\"boundary\"], payload[\"base_dir\"], payload[\"silver_prepare_ms\"])\n        return dict(ok=True, result=result, timings=timings, logs=logs, worker=bootstrap._startup,\n                    started=started, finished=time.perf_counter())\n    except Exception as error:\n        failure = dict(ok=False, error=f\"{type(error).__name__}: {error}\", traceback=traceback.format_exc(),\n                       timings=timings, logs=logs, started=started, finished=time.perf_counter())\n        error.__traceback__ = None\n        return failure\n    finally:\n        if \"item\" in locals():\n            item = None\n        instances.clear()\n        arrays.clear()\n        for handle in handles:\n            handle.close()",
+      "calls": [
+        "compute"
+      ],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "algorithm.execution.workers.cpu_2d_worker.compute",
+      "file": "algorithm/execution/workers/cpu_2d_worker.py",
+      "line": 14,
+      "end_line": 31,
+      "name": "compute",
+      "qualname": "compute",
+      "module": "algorithm.execution.workers.cpu_2d_worker",
+      "kind": "function",
+      "ncalls": 10,
+      "tottime": 0.0020284,
+      "cumtime": 7.076914,
+      "share": 0.20877501398880802,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "not deterministic: time.perf_counter"
+      ],
+      "warnings": [
+        "missing type hints, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "instances",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "shape",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "settings",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "crop_box",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "circle",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "boundary",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "base_dir",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "silver_prepare_ms",
+          "annotation": null,
+          "default": "0.0",
+          "kwonly": false
+        }
+      ],
+      "returns": null,
+      "source": "def compute(instances, shape, settings, crop_box, circle, boundary, base_dir, silver_prepare_ms=0.):\n    from algorithm.runtime.timing import current_timings, timed_call, record_duration, measure\n    from algorithm.vision2d import instance_geometry as geometry, silver_inspection as silver\n    started = time.perf_counter()\n    diagnostics = timed_call(\"silver_mask_checks_ms\", silver.inspect_masks, instances, shape, settings,\n        crop_box=crop_box, circle=circle, image=None, base_dir=base_dir, prepared_boundary=boundary)\n    record_duration(\"silver_total_ms\", current_timings().get(\"silver_mask_checks_ms\", 0.)+silver_prepare_ms)\n    diagnostics = timed_call(\"silver_geometry_offset_ms\", silver.offset_geometry, diagnostics, crop_box[:2])\n    mask_postprocess_ms = (time.perf_counter()-started)*1000\n\n    def public():\n        result = []\n        for item in instances:\n            with measure(\"public_2d_geometry_work_ms\"):\n                result.append(geometry.public_instance(item, crop_box))\n        return result\n    public_instances = timed_call(\"public_2d_geometry_ms\", public)\n    return dict(diagnostics=diagnostics, public_instances=public_instances, mask_postprocess_ms=mask_postprocess_ms)",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "algorithm.vision3d.measurement.joint_geometry.JointGeometry._measure_piece",
+      "file": "algorithm/vision3d/measurement/joint_geometry.py",
+      "line": 106,
+      "end_line": 261,
+      "name": "_measure_piece",
+      "qualname": "JointGeometry._measure_piece",
+      "module": "algorithm.vision3d.measurement.joint_geometry",
+      "kind": "method",
+      "ncalls": 10,
+      "tottime": 0.0902066,
+      "cumtime": 6.4141292,
+      "share": 0.18922229568651278,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "method (module-level functions and @staticmethods only for now)"
+      ],
+      "warnings": [
+        "already uses np, less to gain",
+        "missing type hints, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "self",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "depth",
+          "annotation": "np.ndarray",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "instances",
+          "annotation": "list[Dict[str, Any]]",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "registration",
+          "annotation": "Dict[str, Any]",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "crop_box",
+          "annotation": "Sequence[int] | None",
+          "default": "None",
+          "kwonly": false
+        },
+        {
+          "name": "circle",
+          "annotation": "Sequence[float] | None",
+          "default": "None",
+          "kwonly": false
+        },
+        {
+          "name": "height_order",
+          "annotation": "tuple[str, ...] | None",
+          "default": "None",
+          "kwonly": true
+        }
+      ],
+      "returns": "Dict[str, Any]",
+      "source": "    def _measure_piece(\n        self,\n        depth: np.ndarray,\n        instances: list[Dict[str, Any]],\n        registration: Dict[str, Any],\n        crop_box: Sequence[int] | None = None,\n        circle: Sequence[float] | None = None,\n        *, height_order: tuple[str, ...] | None = None,\n    ) -> Dict[str, Any]:\n        \"\"\"Measure every detected wire/thin/bond, without a target-selection ROI.\n\n        ``thin`` is both a wire and two solder joints: its first and last\n        principal-axis 2 percent are measured as solder and the middle 96\n        percent is measured as a wire.  Every reference plane is fitted after\n        removing the complete aligned semantic mask union.  The chip itself\n        is kept in the input region while fitting its own plane, but all\n        other semantic masks are excluded.\n        \"\"\"\n        crop_box = tuple(crop_box or self.crop_roi)\n        semantic_exclusion = timed_call(\"height_semantic_exclusion_ms\", self._semantic_exclusion_mask, instances, depth.shape)\n        platform_plane = None\n        platform_diagnostics: Dict[str, Any] = {\n            \"status\": \"not_configured\", \"error\": \"platform_roi_offsets is empty\",\n            \"boxes_2d\": [], \"polygons_3d_local\": [],\n            \"sampling_mask_3d_local\": self._joint_ops._mask_geometry(\n                np.zeros(depth.shape, dtype=np.uint8), offset=(0, 0), epsilon=0.0\n            ),\n        }\n        try:\n            if self.height_config.platform_roi_offsets:\n                if circle is None:\n                    raise ValueError(\"detected 2D circle is unavailable\")\n                if registration.get(\"is_valid\") is False:\n                    raise ValueError(\"2D/3D registration is invalid\")\n                if registration.get(\"is_valid\") is not True:\n                    raise ValueError(\"piece affine registration is invalid\")\n                roi_mask, boxes, polygons = self._joint_ops.map_platform_rois(\n                    circle, self.height_config.platform_roi_offsets,\n                    registration, depth.shape,\n                )\n                sampling_mask = (roi_mask > 0) & (semantic_exclusion == 0)\n                sampling_mask &= ~np.isin(depth, self.height_config.invalid_values)\n                platform_diagnostics.update(\n                    boxes_2d=boxes, polygons_3d_local=polygons,\n                    roi_area_px=int(np.count_nonzero(roi_mask)),\n                    candidate_points=int(np.count_nonzero(sampling_mask)),\n                    sampling_mask_3d_local=self._joint_ops._mask_geometry(\n                        sampling_mask, offset=(0, 0), epsilon=0.0\n                    ),\n                )\n                platform_plane = timed_call(\"height_fit_platform_plane_ms\", self._joint_ops.fit_platform_plane,\n                    depth, self.height_config, roi_mask, exclude_mask=semantic_exclusion\n                )\n                platform_diagnostics.update(status=\"ok\", error=None)\n        except ValueError as exc:\n            platform_diagnostics.update(status=\"invalid\", error=str(exc))\n        chips = [item for item in instances if item[\"class_name\"].lower() == \"chip\"]\n        chip_planes = {}\n\n        @cache\n        def prepare_thin():\n            timed_call(\"height_prepare_thin_ms\", self._prepare_thin_parts, instances)\n\n        def measure_wires():\n            prepare_thin()\n            return timed_call(\"height_wire_regions_ms\", self._measure_wire_regions,\n                depth, instances, registration, platform_plane, crop_box=crop_box, prepare_thin=False)\n\n        def measure_solders(jobs):\n            return timed_call(\"height_solder_wall_ms\", self._instance_tasks.map,\n                lambda job: self._measure_solder_task(job, depth, registration, chips, chip_planes,\n                    platform_plane, semantic_exclusion, crop_box),\n                jobs, timing_stage=\"height_solder_work_ms\")\n\n        @cache\n        def solder_groups():\n            prepare_thin()\n            timed_call(\"height_prepare_chip_regions_ms\", self._prepare_chip_regions, chips)\n            groups = {CHIP_SOLDER_HEIGHT: [], PLATFORM_SOLDER_HEIGHT: []}\n            for job in self._solder_jobs(instances):\n                _, inside = self._matching_chip({\"_mask_2d_array\": job[2]}, chips)\n                groups[CHIP_SOLDER_HEIGHT if inside else PLATFORM_SOLDER_HEIGHT].append(job)\n            return groups\n\n        summary = {}\n        if height_order is None:\n            timed_call(\"height_prepare_chip_regions_ms\", self._prepare_chip_regions, chips)\n            chip_planes.update(self._fit_chip_planes(depth, chips, instances))\n            wire_measurements = measure_wires()\n            solder_measurements = measure_solders(self._solder_jobs(instances))\n            measurements = wire_measurements + solder_measurements\n            is_ok = bool(measurements) and all(item[\"height_3d\"].get(\"is_ok\") for item in measurements)\n        else:\n            wire_measurements, solder_measurements = [], []\n\n            def run_check(name):\n                if name == WIRE_HEIGHT:\n                    measured = measure_wires()\n                else:\n                    jobs = solder_groups()[name]\n                    if name == CHIP_SOLDER_HEIGHT and jobs:\n                        chip_planes.update(self._fit_chip_planes(depth, chips, instances))\n                    measured = measure_solders(jobs)\n                if name == WIRE_HEIGHT:\n                    wire_measurements.extend(measured)\n                else:\n                    solder_measurements.extend(measured)\n                passed = bool(measured) and all(item[\"height_3d\"].get(\"is_ok\") is True for item in measured)\n                return {\"enabled\": True, \"status\": \"ok\" if passed else \"ng\", \"is_ok\": passed}\n\n            checks = {name: (lambda name=name: run_check(name)) for name in CHECKS_3D}\n            summary[\"defect_checks_3d\"], first_ng = evaluate_in_order(\n                height_order, checks, short_circuit=False)\n            is_ok = first_ng is None\n            if first_ng is not None:\n                summary[\"first_ng_check\"] = first_ng\n\n        wire_by_instance = {int(item[\"instance_id\"]): item for item in wire_measurements}\n        bond_by_instance = {item[\"source_instance_id\"]: item for item in solder_measurements\n                            if item[\"endpoint\"] == \"bond\"}\n        # All child tasks have finished. Only this parent updates instances.\n        for instance in instances:\n            class_name = instance[\"class_name\"].lower()\n            if class_name in {\"thin\", \"wire\"}:\n                wire_result = wire_by_instance.get(int(instance[\"instance_id\"]))\n                instance[\"height_3d\"] = wire_result[\"height_3d\"] if wire_result is not None else None\n            elif class_name == \"bond\":\n                solder_result = bond_by_instance.get(instance[\"instance_id\"])\n                instance[\"height_3d\"] = solder_result[\"height_3d\"] if solder_result is not None else None\n                if solder_result is not None:\n                    instance[\"bond_location\"] = solder_result[\"location\"]\n                    instance[\"reference_instance_id\"] = solder_result[\"reference_instance_id\"]\n                    instance[\"chip_inside\"] = solder_result[\"chip_inside\"]\n            elif class_name == \"chip\":\n                instance[\"height_3d\"] = None\n                instance[\"plane_3d\"] = chip_planes.get(instance[\"instance_id\"])\n            else:\n                instance[\"height_3d\"] = None\n\n        return {\n            \"is_ok\": is_ok,\n            **summary,\n            \"wire_measurements\": wire_measurements,\n            \"solder_measurements\": solder_measurements,\n            \"reference_planes\": {\n                \"wire_platform\": platform_plane,\n                \"platform_roi\": platform_diagnostics,\n                \"chips\": [\n                    {\n                        \"instance_id\": chip[\"instance_id\"],\n                        \"plane\": chip_planes.get(chip[\"instance_id\"]),\n                    }\n                    for chip in chips\n                ],\n            },\n        }",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "algorithm.execution.instance_tasks.InstanceTasks.map",
+      "file": "algorithm/execution/instance_tasks.py",
+      "line": 32,
+      "end_line": 66,
+      "name": "map",
+      "qualname": "InstanceTasks.map",
+      "module": "algorithm.execution.instance_tasks",
+      "kind": "method",
+      "ncalls": 33,
+      "tottime": 0.0164682,
+      "cumtime": 4.6700144,
+      "share": 0.13776941781233104,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "method (module-level functions and @staticmethods only for now)"
+      ],
+      "warnings": [
+        "missing type hints, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "self",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "function",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "items",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "timing_stage",
+          "annotation": null,
+          "default": "None",
+          "kwonly": true
+        }
+      ],
+      "returns": null,
+      "source": "    def map(self, function, items, *, timing_stage=None):\n        \"\"\"Return input order; each child owns timings and output allocations.\n\n        Child durations are cumulative work, not the parent phase wall time.\n        On failure, drain running siblings before the caller can release inputs.\n        \"\"\"\n        items = list(items)\n        if self._pool is None or len(items) < 2:\n            results = []\n            for item in items:\n                with measure(timing_stage) if timing_stage else nullcontext():\n                    results.append(function(item))\n            return results\n\n        metadata = timing_metadata()\n        child_timings = [{} for _ in items]\n\n        def invoke(item, durations):\n            with timing_context(durations, **metadata) if metadata else nullcontext():\n                with measure(timing_stage) if timing_stage else nullcontext():\n                    return function(item)\n\n        futures = []\n        try:\n            for item, durations in zip(items, child_timings):\n                futures.append(self._pool.submit(invoke, item, durations))\n            return [future.result() for future in futures]\n        finally:\n            for future in futures:\n                future.cancel()\n            wait(futures)\n            # Only this parent thread mutates the piece's timing dictionary.\n            for durations in child_timings:\n                for stage, duration in durations.items():\n                    record_duration(stage, duration)",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "algorithm.vision3d.measurement.joint_geometry.JointGeometry._measure_piece.<locals>.measure_solders",
+      "file": "algorithm/vision3d/measurement/joint_geometry.py",
+      "line": 174,
+      "end_line": 178,
+      "name": "measure_solders",
+      "qualname": "JointGeometry._measure_piece.<locals>.measure_solders",
+      "module": "algorithm.vision3d.measurement.joint_geometry",
+      "kind": "nested",
+      "ncalls": 10,
+      "tottime": 0.0001567,
+      "cumtime": 1.8606673,
+      "share": 0.05489127628031337,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "nested function"
+      ],
+      "warnings": [
+        "missing type hints, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "jobs",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        }
+      ],
+      "returns": null,
+      "source": "        def measure_solders(jobs):\n            return timed_call(\"height_solder_wall_ms\", self._instance_tasks.map,\n                lambda job: self._measure_solder_task(job, depth, registration, chips, chip_planes,\n                    platform_plane, semantic_exclusion, crop_box),\n                jobs, timing_stage=\"height_solder_work_ms\")",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "algorithm.vision2d.silver_inspection._measure_chip_component",
+      "file": "algorithm/vision2d/silver_inspection.py",
+      "line": 511,
+      "end_line": 645,
+      "name": "_measure_chip_component",
+      "qualname": "_measure_chip_component",
+      "module": "algorithm.vision2d.silver_inspection",
+      "kind": "function",
+      "ncalls": 10,
+      "tottime": 0.9902575,
+      "cumtime": 1.8052574,
+      "share": 0.05325663685306889,
+      "portability": 0.4,
+      "score": 0.0,
+      "blockers": [],
+      "warnings": [
+        "already uses np, less to gain"
+      ],
+      "params": [
+        {
+          "name": "component",
+          "annotation": "np.ndarray",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "chip_union",
+          "annotation": "np.ndarray",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "silver",
+          "annotation": "np.ndarray",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "occlusion",
+          "annotation": "np.ndarray",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "settings",
+          "annotation": "ContinuitySettings",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "chip_index",
+          "annotation": "int",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "compact_masks",
+          "annotation": "bool",
+          "default": "False",
+          "kwonly": true
+        },
+        {
+          "name": "component_origin",
+          "annotation": "tuple[int, int]",
+          "default": "(0, 0)",
+          "kwonly": true
+        }
+      ],
+      "returns": "dict[str, Any]",
+      "source": "def _measure_chip_component(\n    component: np.ndarray,\n    chip_union: np.ndarray,\n    silver: np.ndarray,\n    occlusion: np.ndarray,\n    settings: ContinuitySettings,\n    chip_index: int,\n    *,\n    compact_masks: bool = False,\n    component_origin: tuple[int, int] = (0, 0),\n) -> dict[str, Any]:\n    height, width = chip_union.shape\n    ys, xs = np.nonzero(component)\n    ox, oy = component_origin\n    xs, ys = xs + ox, ys + oy\n    if len(xs) == 0:\n        raise ValueError(f\"chip component {chip_index} has no pixels\")\n    x1, x2 = int(xs.min()), int(xs.max()) + 1\n    y1, y2 = int(ys.min()), int(ys.max()) + 1\n    distance = settings.outward_length_px\n    outer_x1, outer_x2 = max(0, x1 - distance), min(width, x2 + distance)\n    outer_y1, outer_y2 = max(0, y1 - distance), min(height, y2 + distance)\n\n    local_slice = np.s_[outer_y1:outer_y2, outer_x1:outer_x2]\n    local_ring = np.ones((outer_y2 - outer_y1, outer_x2 - outer_x1), dtype=bool)\n    local_ring[y1 - outer_y1:y2 - outer_y1, x1 - outer_x1:x2 - outer_x1] = False\n    local_ring &= ~chip_union[local_slice]\n    if not local_ring.any():\n        raise ValueError(f\"chip component {chip_index} has no valid outer ring\")\n\n    center = ((x1 + x2) / 2.0, (y1 + y2) / 2.0)\n    local_occlusion = local_ring & occlusion[local_slice]\n    local_silver = local_ring & silver[local_slice]\n    # Silver hidden by a configured wire/bond/thin mask still counts as\n    # present. Only pixels with neither silver nor an occlusion mask are\n    # missing continuity coverage.\n    local_covered = local_ring & (silver[local_slice] | occlusion[local_slice])\n    # Sector angles are only needed inside this chip's expanded rectangle.\n    # Computing them for the whole 5MP camera frame would allocate several\n    # hundred MB for every piece in a streaming pipeline.\n    # Only ring pixels contribute. Count their sectors once instead of\n    # allocating and scanning five masks per sector (normally 72 times).\n    ring_y, ring_x = np.nonzero(local_ring)\n    yy = ring_y.astype(np.float64) + outer_y1\n    xx = ring_x.astype(np.float64) + outer_x1\n    angles = (np.arctan2(yy - center[1], xx - center[0]) + 2 * np.pi) % (2 * np.pi)\n    indices = np.floor(angles / (2 * np.pi) * settings.sector_count).astype(np.int32)\n    ring_counts = np.bincount(indices, minlength=settings.sector_count)\n    silver_counts = np.bincount(\n        indices[local_silver[ring_y, ring_x]], minlength=settings.sector_count\n    )\n    covered_counts = np.bincount(\n        indices[local_covered[ring_y, ring_x]], minlength=settings.sector_count\n    )\n    occluded_counts = np.bincount(\n        indices[local_occlusion[ring_y, ring_x]], minlength=settings.sector_count\n    )\n    missing_sectors = np.zeros(len(ring_counts), dtype=bool)\n    sectors: list[dict[str, Any]] = []\n    local_missing_mask = np.zeros(local_ring.shape, dtype=bool)\n    covered_count = valid_count = ignored_count = missing_count = 0\n    for index in range(settings.sector_count):\n        ring_px = valid_px = int(ring_counts[index])\n        silver_px, occluded_px = int(silver_counts[index]), int(occluded_counts[index])\n        covered_px = int(covered_counts[index])\n        coverage = covered_px / valid_px if valid_px else None\n        visible_ratio = valid_px / ring_px if ring_px else 0.0\n        if valid_px < settings.min_valid_sector_px:\n            status = \"insufficient\"\n        else:\n            valid_count += 1\n            covered = (\n                covered_px >= settings.min_sector_silver_px\n                and coverage >= settings.min_sector_coverage\n            )\n            status = \"covered\" if covered else \"missing\"\n            if covered:\n                covered_count += 1\n            else:\n                missing_count += 1\n                missing_sectors[index] = True\n        sectors.append(\n            {\n                \"chip_index\": chip_index,\n                \"index\": index,\n                \"angle_start_deg\": index * 360 / settings.sector_count,\n                \"angle_end_deg\": (index + 1) * 360 / settings.sector_count,\n                \"ring_px\": ring_px,\n                \"valid_px\": valid_px,\n                \"silver_px\": silver_px,\n                \"occluded_px\": occluded_px,\n                \"covered_px\": covered_px,\n                \"visible_ratio\": visible_ratio,\n                \"coverage\": coverage,\n                \"status\": status,\n            }\n        )\n    local_missing_mask[ring_y, ring_x] = (\n        missing_sectors[indices] & ~local_covered[ring_y, ring_x]\n    )\n    local_chip = np.zeros(local_ring.shape, dtype=bool)\n    left, top = max(outer_x1, ox), max(outer_y1, oy)\n    right, bottom = min(outer_x2, ox + component.shape[1]), min(outer_y2, oy + component.shape[0])\n    local_chip[top-outer_y1:bottom-outer_y1, left-outer_x1:right-outer_x1] = component[top-oy:bottom-oy, left-ox:right-ox]\n    masks = {\n        \"chip_mask\": local_chip,\n        \"ring_mask\": local_ring,\n        \"silver_mask\": local_silver,\n        \"occlusion_mask\": local_occlusion,\n        \"missing_mask\": local_missing_mask,\n    }\n    if compact_masks:\n        masks[\"_mask_origin\"] = (outer_x1, outer_y1)\n    else:\n        # Preserve the direct helper's existing full-image mask contract.\n        for name, local in list(masks.items()):\n            full = np.zeros(chip_union.shape, dtype=bool)\n            full[local_slice] = local\n            masks[name] = full\n    return {\n        **masks,\n        \"center_xy\": center,\n        \"chip_area_px\": int(component.sum()),\n        \"bbox_xyxy\": [x1, y1, x2, y2],\n        \"outer_bbox_xyxy\": [outer_x1, outer_y1, outer_x2, outer_y2],\n        \"ring_area_px\": int(local_ring.sum()),\n        \"silver_area_px\": int(local_silver.sum()),\n        \"occluded_area_px\": int(local_occlusion.sum()),\n        \"valid_area_px\": int(local_ring.sum()),\n        \"covered_sector_count\": covered_count,\n        \"valid_sector_count\": valid_count,\n        \"ignored_sector_count\": ignored_count,\n        \"missing_sector_count\": missing_count,\n        \"sectors\": sectors,\n    }",
+      "calls": [],
+      "covered_by": "algorithm.vision2d.silver_inspection.measure_continuity",
+      "owner": null,
+      "records": {
+        "ContinuitySettings": [
+          {
+            "name": "silver_class",
+            "annotation": "str",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "chip_class",
+            "annotation": "str",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "occlusion_classes",
+            "annotation": "tuple[str, ...]",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "outward_length_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "sector_count",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "min_sector_silver_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "min_sector_coverage",
+            "annotation": "float",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "min_valid_sector_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "occlusion_dilation_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "min_chip_area_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "min_visible_sector_ratio",
+            "annotation": "float",
+            "default": null,
+            "kwonly": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "algorithm.vision3d.measurement.joint_geometry.JointGeometry._align_instances",
+      "file": "algorithm/vision3d/measurement/joint_geometry.py",
+      "line": 79,
+      "end_line": 83,
+      "name": "_align_instances",
+      "qualname": "JointGeometry._align_instances",
+      "module": "algorithm.vision3d.measurement.joint_geometry",
+      "kind": "method",
+      "ncalls": 10,
+      "tottime": 0.0034874000000000003,
+      "cumtime": 1.3750925,
+      "share": 0.04056640449826082,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "method (module-level functions and @staticmethods only for now)"
+      ],
+      "warnings": [
+        "missing type hints, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "self",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "instances",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "depth_shape",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "registration",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "crop_box",
+          "annotation": null,
+          "default": "None",
+          "kwonly": false
+        }
+      ],
+      "returns": null,
+      "source": "    def _align_instances(self, instances, depth_shape, registration, crop_box=None):\n        return self._instance_tasks.map(\n            lambda item: self._align_instance(item, depth_shape, registration, crop_box),\n            instances, timing_stage=\"instance_alignment_work_ms\",\n        )",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "algorithm.vision3d.measurement.joint_geometry.JointGeometry._fit_chip_planes",
+      "file": "algorithm/vision3d/measurement/joint_geometry.py",
+      "line": 263,
+      "end_line": 274,
+      "name": "_fit_chip_planes",
+      "qualname": "JointGeometry._fit_chip_planes",
+      "module": "algorithm.vision3d.measurement.joint_geometry",
+      "kind": "method",
+      "ncalls": 10,
+      "tottime": 0.0019775,
+      "cumtime": 1.1802279000000002,
+      "share": 0.03481773218276802,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "method (module-level functions and @staticmethods only for now)"
+      ],
+      "warnings": [
+        "missing type hints, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "self",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "depth",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "chips",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "instances",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        }
+      ],
+      "returns": null,
+      "source": "    def _fit_chip_planes(self, depth, chips, instances):\n        planes = {}\n        for chip in chips:\n            chip_id = chip[\"instance_id\"]\n            # Exclude the other masks, including any overlap with this chip.\n            exclusion = self._semantic_exclusion_mask(instances, depth.shape, skip_instance_id=chip_id)\n            try:\n                planes[chip_id] = timed_call(\"height_fit_chip_plane_ms\", self._joint_ops.fit_chip_plane,\n                    depth, chip[\"_mask_3d_array\"], self.height_config, exclude_mask=exclusion)\n            except ValueError:\n                planes[chip_id] = None\n        return planes",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "algorithm.vision3d.measurement.joint_geometry.JointGeometry._measure_piece.<locals>.measure_wires",
+      "file": "algorithm/vision3d/measurement/joint_geometry.py",
+      "line": 169,
+      "end_line": 172,
+      "name": "measure_wires",
+      "qualname": "JointGeometry._measure_piece.<locals>.measure_wires",
+      "module": "algorithm.vision3d.measurement.joint_geometry",
+      "kind": "nested",
+      "ncalls": 10,
+      "tottime": 0.0002748,
+      "cumtime": 1.0798462,
+      "share": 0.03185638620318986,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "nested function"
+      ],
+      "warnings": [
+        "missing type hints, types are inferred from recorded calls"
+      ],
+      "params": [],
+      "returns": null,
+      "source": "        def measure_wires():\n            prepare_thin()\n            return timed_call(\"height_wire_regions_ms\", self._measure_wire_regions,\n                depth, instances, registration, platform_plane, crop_box=crop_box, prepare_thin=False)",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "algorithm.vision3d.measurement.joint_geometry.JointGeometry._semantic_exclusion_mask",
+      "file": "algorithm/vision3d/measurement/joint_geometry.py",
+      "line": 286,
+      "end_line": 300,
+      "name": "_semantic_exclusion_mask",
+      "qualname": "JointGeometry._semantic_exclusion_mask",
+      "module": "algorithm.vision3d.measurement.joint_geometry",
+      "kind": "method",
+      "ncalls": 20,
+      "tottime": 0.7202419,
+      "cumtime": 0.8892409000000001,
+      "share": 0.02623336687953538,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "method (module-level functions and @staticmethods only for now)"
+      ],
+      "warnings": [
+        "already uses np, less to gain",
+        "missing type hints, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "self",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "instances",
+          "annotation": "Sequence[Dict[str, Any]]",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "shape",
+          "annotation": "tuple[int, int]",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "skip_instance_id",
+          "annotation": "int | None",
+          "default": "None",
+          "kwonly": false
+        }
+      ],
+      "returns": "np.ndarray",
+      "source": "    def _semantic_exclusion_mask(\n        self,\n        instances: Sequence[Dict[str, Any]],\n        shape: tuple[int, int],\n        skip_instance_id: int | None = None,\n    ) -> np.ndarray:\n        \"\"\"Return a dilated union of all aligned YOLO masks.\"\"\"\n        union = np.zeros(shape, dtype=np.uint8)\n        for item in instances:\n            if skip_instance_id is not None and item.get(\"instance_id\") == skip_instance_id:\n                continue\n            mask = np.asarray(item.get(\"_mask_3d_array\"), dtype=np.uint8)\n            if mask.shape == shape:\n                union = np.maximum(union, mask)\n        return self._joint_ops.dilate_mask(union, self.height_config.semantic_exclusion_dilation_px)",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "algorithm.vision2d.silver_inspection.Boundary.signed_distance",
+      "file": "algorithm/vision2d/silver_inspection.py",
+      "line": 116,
+      "end_line": 148,
+      "name": "signed_distance",
+      "qualname": "Boundary.signed_distance",
+      "module": "algorithm.vision2d.silver_inspection",
+      "kind": "method",
+      "ncalls": 58,
+      "tottime": 0.7098243,
+      "cumtime": 0.8100298000000001,
+      "share": 0.02389657170150031,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "method (module-level functions and @staticmethods only for now)"
+      ],
+      "warnings": [
+        "already uses np, less to gain",
+        "calls _cross, they get ported together with it",
+        "missing type hints, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "self",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "points",
+          "annotation": "Sequence[Sequence[float]]",
+          "default": null,
+          "kwonly": false
+        }
+      ],
+      "returns": "np.ndarray",
+      "source": "    def signed_distance(self, points: Sequence[Sequence[float]]) -> np.ndarray:\n        \"\"\"Return negative distances inside and positive distances outside.\"\"\"\n        query = np.asarray(points, dtype=np.float64).reshape(-1, 2)\n        if self._rectangle_bounds is not None:\n            left, top, right, bottom = self._rectangle_bounds\n            x, y = query.T\n            dx = np.maximum(left - x, x - right)\n            dy = np.maximum(top - y, y - bottom)\n            # Euclidean distance at corners, exactly matching polygon distance;\n            # a simple max(dx,dy) would change tolerance/diagnostic semantics.\n            return (np.hypot(np.maximum(dx, 0), np.maximum(dy, 0))\n                    + np.minimum(np.maximum(dx, dy), 0))\n        vertices = np.asarray(self.points)\n        if self.mode == \"line\":\n            a, b, inside = vertices\n            side = np.sign(_cross(b - a, inside - a))\n            return -side * _cross(b - a, query - a) / np.linalg.norm(b - a)\n\n        inside = np.zeros(len(query), dtype=bool)\n        minimum = np.full(len(query), np.inf)\n        x, y = query.T\n        for a, b in zip(vertices, np.roll(vertices, -1, axis=0)):\n            edge = b - a\n            denominator = np.dot(edge, edge)\n            projection = np.clip(((query - a) @ edge) / max(denominator, EPSILON), 0, 1)\n            nearest = a + projection[:, None] * edge\n            minimum = np.minimum(minimum, np.linalg.norm(query - nearest, axis=1))\n            if abs(edge[1]) > EPSILON:\n                crossing = ((a[1] > y) != (b[1] > y)) & (\n                    x < a[0] + (y - a[1]) * edge[0] / edge[1]\n                )\n                inside ^= crossing\n        return np.where(inside, -minimum, minimum)",
+      "calls": [
+        "_cross"
+      ],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "algorithm.vision3d.depth.tilt_correction.correct_smartray_pitch",
+      "file": "algorithm/vision3d/depth/tilt_correction.py",
+      "line": 94,
+      "end_line": 276,
+      "name": "correct_smartray_pitch",
+      "qualname": "correct_smartray_pitch",
+      "module": "algorithm.vision3d.depth.tilt_correction",
+      "kind": "function",
+      "ncalls": 3,
+      "tottime": 0.0006765,
+      "cumtime": 0.737677,
+      "share": 0.021762102237532055,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "writes global state",
+        "not deterministic: time.perf_counter"
+      ],
+      "warnings": [
+        "already uses np, less to gain",
+        "calls _depth_lookup, _number, _output_buffer, they get ported together with it",
+        "missing type hints, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "image",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "depth",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "settings",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "tasks",
+          "annotation": null,
+          "default": "None",
+          "kwonly": true
+        },
+        {
+          "name": "out",
+          "annotation": null,
+          "default": "None",
+          "kwonly": true
+        }
+      ],
+      "returns": null,
+      "source": "def correct_smartray_pitch(image, depth, settings, *, tasks=None, out=None):\n    prepare_started = time.perf_counter()\n    settings = settings or {}\n    want2 = bool(settings.get('enabled_2d', False))\n    want3 = bool(settings.get('enabled_3d', False))\n    info = dict(model=MODEL, enabled_2d=False, enabled_3d=False, applied=False,\n                requested_2d=want2, requested_3d=want3,\n                resampling='nearest_forward_max_z',\n                image_transform_original_to_corrected=np.eye(3).tolist())\n    if not want2 and not want3:\n        info['reason'] = 'disabled'\n        return image, _unchanged_depth(depth, out, image), info\n    if settings.get('model') != MODEL:\n        raise ValueError('旧版旋转参数不能用于SmartRay；请重新设置SmartRay Pitch参数')\n    state = settings.get('input_state', 'unknown')\n    if state == 'sdk_corrected':\n        info['reason'] = 'already_sdk_corrected'\n        return image, _unchanged_depth(depth, out, image), info\n    if state != 'uncorrected':\n        raise ValueError('请先确认输入是否已由Studio/SDK进行Pitch矫正')\n    if want2 and not want3:\n        raise ValueError('同步强度图必须随3D一起矫正，不能单独拉伸')\n    role = settings.get('image_role', 'independent_camera')\n    if role not in {'independent_camera', 'smartray_intensity'}:\n        raise ValueError('未知2D图像来源')\n    if role == 'independent_camera' and want2:\n        raise ValueError('独立2D照片不使用SmartRay Pitch公式；请取消同步强度图矫正')\n    if role == 'smartray_intensity' and (not want2 or image.shape[:2] != depth.shape):\n        raise ValueError('SmartRay强度图必须与深度同尺寸、逐像素对应并同步矫正')\n    if depth.ndim != 2 or depth.dtype != np.uint16:\n        raise ValueError('Pitch测试要求原始单通道uint16深度图')\n    angle = _number(settings, 'angle_deg', 0)\n    if abs(angle) >= 60:\n        raise ValueError('Pitch角绝对值须小于60度')\n    axis = settings.get('scan_axis', 'rows')\n    if axis not in {'rows', 'columns'}:\n        raise ValueError('扫描方向必须是rows或columns')\n    direction = settings.get('transform_direction', 'recover_ideal')\n    if direction not in {'recover_ideal', 'document_forward'}:\n        raise ValueError('请选择测量值还原或文档正向')\n    trigger = settings.get('trigger_mode', 'external')\n    if trigger == 'internal':\n        speed = _number(settings, 'transport_rate_mm_s', 0)\n        rate = _number(settings, 'scan_rate_hz', 0)\n        if speed <= 0 or rate <= 0:\n            raise ValueError('内触发需要速度(mm/s)>0和频率(profile/s)>0')\n        pitch = speed / rate\n    elif trigger == 'external':\n        pitch = _number(settings, 'scan_pitch_mm', 0)\n    else:\n        raise ValueError('触发模式必须是external或internal')\n    step = _number(settings, 'z_step_mm', .00105)\n    offset = _number(settings, 'gray_offset', 32768)\n    origin = _number(settings, 'z_origin_mm', 0)\n    if pitch <= 0 or not math.isfinite(pitch) or step <= 0:\n        raise ValueError('扫描步距(mm/profile)和Z分辨率必须大于0')\n    h, w = depth.shape\n\n    workers = settings.get('projection_workers', 1)\n    if type(workers) is not int or workers < 1:\n        raise ValueError('projection_workers必须为正整数')\n    lookup_started = time.perf_counter()\n    shifts, values = _depth_lookup(angle, pitch, step, offset, origin, direction)\n    record_duration('pitch_lookup_prepare_ms', (time.perf_counter()-lookup_started)*1000)\n    allocate_started = time.perf_counter()\n    output = _output_buffer(depth, out, image)\n    output_flat = output.reshape(-1)\n    corrected_image = np.empty_like(image) if want2 else image\n    record_duration('pitch_output_allocate_ms', (time.perf_counter()-allocate_started)*1000)\n    owned_tasks = tasks is None\n    if owned_tasks:\n        tasks = InstanceTasks(workers, thread_name_prefix=\"pitch\")\n    # Collisions can only happen along the scan axis. Each strip spans that\n    # entire axis and owns a disjoint part of the output; no concurrent scatter\n    # ever writes into another strip, even for very large depth shifts.\n    extent = w if axis == 'rows' else h\n    strip_count = min(workers, tasks.workers, extent)\n    boundaries = np.linspace(0, extent, strip_count + 1, dtype=int)\n    spans = list(zip(boundaries[:-1], boundaries[1:]))\n    record_duration('pitch_prepare_ms', (time.perf_counter()-prepare_started)*1000)\n\n    def project_strip(span):\n        started = tick = time.perf_counter()\n        durations = {}\n        # Local clocks avoid a shared dictionary/log lock on every substep.\n        def checkpoint(name):\n            nonlocal tick\n            now = time.perf_counter()\n            durations[name] = (now-tick)*1000\n            tick = now\n        left, right = span\n        source = depth[:, left:right] if axis == 'rows' else depth[left:right, :]\n        target = output[:, left:right] if axis == 'rows' else output[left:right, :]\n        target.fill(0)\n        row_offset, col_offset = (0, left) if axis == 'rows' else (left, 0)\n        if want2:\n            image_target = corrected_image[:, left:right] if axis == 'rows' else corrected_image[left:right, :]\n            image_target.fill(0)\n        th, tw = source.shape\n        checkpoint('pitch_strip_clear_work_ms')\n        rows, cols = np.nonzero((source > 0) & (source < 65535))\n        input_count = len(rows)\n        checkpoint('pitch_valid_points_work_ms')\n        codes = source[rows, cols]\n        mapped = shifts[codes]\n        raw = values[codes]\n        checkpoint('pitch_lookup_work_ms')\n        # Keep q + continuous shift before rint. Rounding only the shift would\n        # change half-pixel ties and coordinate-addition rounding.\n        np.add(mapped, rows if axis == 'rows' else cols, out=mapped)\n        np.rint(mapped, out=mapped)\n        checkpoint('pitch_round_coordinates_work_ms')\n        valid = (mapped >= 0) & (mapped < (th if axis == 'rows' else tw)) & (raw != 0)\n        dst = mapped[valid].astype(np.intp)\n        if axis == 'rows':\n            dst *= w\n            dst += cols[valid] + col_offset\n        else:\n            dst += (rows[valid] + row_offset)*w\n        raw = raw[valid]\n        checkpoint('pitch_filter_indices_work_ms')\n        np.maximum.at(output_flat, dst, raw)\n        checkpoint('pitch_scatter_max_work_ms')\n        if want2:\n            # Reuse the same projected points instead of projecting a second\n            # time. Ties choose the greatest source index along the scan axis,\n            # exactly as in the original whole-board algorithm.\n            src = rows[valid]*tw + cols[valid]\n            winners = np.full(th*tw, -1, np.int64)\n            select = raw == output_flat[dst]\n            rr, cc = np.divmod(dst, w)\n            local_dst = (rr-row_offset)*tw + cc-col_offset\n            np.maximum.at(winners, local_dst[select], src[select])\n            target_rows, target_cols = np.nonzero(winners.reshape(th, tw) >= 0)\n            chosen = winners.reshape(th, tw)[target_rows, target_cols]\n            source_rows, source_cols = np.divmod(chosen, tw)\n            corrected_image[target_rows+row_offset, target_cols+col_offset] = image[\n                source_rows+row_offset, source_cols+col_offset]\n        checkpoint('pitch_intensity_work_ms')\n        output_count = int(np.count_nonzero(target))\n        checkpoint('pitch_output_count_work_ms')\n        return dict(span=[int(left), int(right)], timings=durations,\n                            wall_ms=(time.perf_counter()-started)*1000,\n                            start_delay_ms=(started-dispatched)*1000,\n                            input_valid_points=input_count, projected_points=len(dst),\n                            output_valid_points=output_count)\n\n    dispatched = time.perf_counter()\n    work_before = current_timings().get('pitch_projection_work_ms', 0.)\n    try:\n        projected = timed_call('pitch_projection_wall_ms', tasks.map,\n                               project_strip, spans, timing_stage='pitch_projection_work_ms')\n    finally:\n        if owned_tasks:\n            timed_call('pitch_executor_close_ms', tasks.close)\n    merge_started = time.perf_counter()\n    # Workers already wrote their disjoint pixels. Only combine scalar stats.\n    input_count = sum(detail['input_valid_points'] for detail in projected)\n    projected_count = sum(detail['projected_points'] for detail in projected)\n    count = sum(detail['output_valid_points'] for detail in projected)\n    record_duration('pitch_output_merge_ms', (time.perf_counter()-merge_started)*1000)\n    details = projected\n    if details:\n        for stage in details[0]['timings']:\n            record_duration(stage, sum(detail['timings'][stage] for detail in details))\n        work = current_timings().get('pitch_projection_work_ms', 0.)-work_before\n        measured = sum(sum(detail['timings'].values()) for detail in details)\n        record_duration('pitch_projection_other_work_ms', max(0., work-measured))\n        record_duration('pitch_projection_max_strip_ms', max(detail['wall_ms'] for detail in details))\n        record_duration('pitch_projection_start_delay_max_ms', max(detail['start_delay_ms'] for detail in details))\n        note('pitch_projection_details', strips=details)\n    if want2:\n        image = corrected_image\n        info['image_transform_original_to_corrected'] = None\n    info.update(projection_workers=strip_count)\n    info.update(enabled_2d=want2, enabled_3d=True, applied=True, angle_deg=angle,\n                input_state=state, image_role=role, scan_axis=axis, scan_pitch_mm=pitch,\n                trigger_mode=trigger, transform_direction=direction, z_step_mm=step,\n                gray_offset=offset, z_origin_mm=origin, input_valid_points=input_count,\n                output_valid_points=count, discarded_points=input_count-projected_count,\n                collision_points=projected_count-count,\n                coordinate_mapping='depth_dependent_transport_shift')\n    return image, output, info",
+      "calls": [
+        "_depth_lookup",
+        "_number",
+        "_output_buffer",
+        "_unchanged_depth"
+      ],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "algorithm.vision3d.measurement.joint_geometry.JointGeometry._measure_wire_regions",
+      "file": "algorithm/vision3d/measurement/joint_geometry.py",
+      "line": 403,
+      "end_line": 425,
+      "name": "_measure_wire_regions",
+      "qualname": "JointGeometry._measure_wire_regions",
+      "module": "algorithm.vision3d.measurement.joint_geometry",
+      "kind": "method",
+      "ncalls": 10,
+      "tottime": 0.0007476000000000001,
+      "cumtime": 0.7063492000000001,
+      "share": 0.020837905351256687,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "method (module-level functions and @staticmethods only for now)"
+      ],
+      "warnings": [
+        "missing type hints, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "self",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "depth",
+          "annotation": "np.ndarray",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "instances",
+          "annotation": "list[Dict[str, Any]]",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "registration",
+          "annotation": "Dict[str, Any]",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "platform_plane",
+          "annotation": "Dict[str, Any] | None",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "crop_box",
+          "annotation": "Sequence[int] | None",
+          "default": "None",
+          "kwonly": false
+        },
+        {
+          "name": "prepare_thin",
+          "annotation": "bool",
+          "default": "True",
+          "kwonly": true
+        }
+      ],
+      "returns": "list[Dict[str, Any]]",
+      "source": "    def _measure_wire_regions(\n        self,\n        depth: np.ndarray,\n        instances: list[Dict[str, Any]],\n        registration: Dict[str, Any],\n        platform_plane: Dict[str, Any] | None,\n        crop_box: Sequence[int] | None = None,\n        *, prepare_thin: bool = True,\n    ) -> list[Dict[str, Any]]:\n        crop_box = tuple(crop_box or self.crop_roi)\n        wires = [item for item in instances if item[\"class_name\"].lower() in {\"wire\", \"thin\"}]\n        if not wires:\n            return []\n        if prepare_thin:\n            timed_call(\"height_prepare_thin_ms\", self._prepare_thin_parts, wires)\n        results = self._instance_tasks.map(\n            lambda wire: self._measure_wire_region(depth, wire, registration,\n                                                   platform_plane, crop_box),\n            wires, timing_stage=\"height_wire_work_ms\",\n        )\n        for region_id, item in enumerate(results, 1):\n            item[\"region_id\"] = region_id\n        return results",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "algorithm.vision3d.measurement.height_measurement._valid_depth",
+      "file": "algorithm/vision3d/measurement/height_measurement.py",
+      "line": 448,
+      "end_line": 449,
+      "name": "_valid_depth",
+      "qualname": "_valid_depth",
+      "module": "algorithm.vision3d.measurement.height_measurement",
+      "kind": "function",
+      "ncalls": 20,
+      "tottime": 0.031182,
+      "cumtime": 0.6600083,
+      "share": 0.019470809178298534,
+      "portability": 0.4,
+      "score": 0.0,
+      "blockers": [],
+      "warnings": [
+        "already uses np, less to gain"
+      ],
+      "params": [
+        {
+          "name": "depth",
+          "annotation": "np.ndarray",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "config",
+          "annotation": "HeightConfig",
+          "default": null,
+          "kwonly": false
+        }
+      ],
+      "returns": "np.ndarray",
+      "source": "def _valid_depth(depth: np.ndarray, config: HeightConfig) -> np.ndarray:\n    return ~np.isin(depth, np.asarray(config.invalid_values, dtype=depth.dtype))",
+      "calls": [],
+      "covered_by": "algorithm.vision3d.measurement.height_measurement.fit_platform_plane",
+      "owner": null,
+      "records": {
+        "HeightConfig": [
+          {
+            "name": "platform_roi_offsets",
+            "annotation": "tuple[tuple[float, float, float, float], ...]",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "invalid_values",
+            "annotation": "tuple[int, ...]",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "gray_offset",
+            "annotation": "float",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "vertical_resolution_mm",
+            "annotation": "float",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "height_percentile",
+            "annotation": "float",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "plane_percentile",
+            "annotation": "float",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "plane_min_valid_points",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "max_wire_platform_height_mm",
+            "annotation": "float",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "max_solder_platform_height_mm",
+            "annotation": "float",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "max_solder_chip_height_mm",
+            "annotation": "float",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "chip_min_valid_points",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "thin_solder_end_ratio",
+            "annotation": "float",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "thin_solder_search_dilation_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "platform_local_ring_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "semantic_exclusion_dilation_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "wire_measurement_erode_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "thin_measurement_erode_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "bond_measurement_erode_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "thin_solder_measurement_erode_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "algorithm.vision3d.measurement.height_measurement._fit_plane_points",
+      "file": "algorithm/vision3d/measurement/height_measurement.py",
+      "line": 404,
+      "end_line": 440,
+      "name": "_fit_plane_points",
+      "qualname": "_fit_plane_points",
+      "module": "algorithm.vision3d.measurement.height_measurement",
+      "kind": "function",
+      "ncalls": 19,
+      "tottime": 0.2024796,
+      "cumtime": 0.6294436000000001,
+      "share": 0.01856912439449818,
+      "portability": 0.4,
+      "score": 0.0,
+      "blockers": [],
+      "warnings": [
+        "already uses np, less to gain"
+      ],
+      "params": [
+        {
+          "name": "depth",
+          "annotation": "np.ndarray",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "xs",
+          "annotation": "np.ndarray",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "ys",
+          "annotation": "np.ndarray",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "config",
+          "annotation": "HeightConfig",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "name",
+          "annotation": "str",
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "use_low_percentile",
+          "annotation": "bool",
+          "default": "True",
+          "kwonly": false
+        }
+      ],
+      "returns": "Dict[str, Any]",
+      "source": "def _fit_plane_points(\n    depth: np.ndarray,\n    xs: np.ndarray,\n    ys: np.ndarray,\n    config: HeightConfig,\n    name: str,\n    use_low_percentile: bool = True,\n) -> Dict[str, Any]:\n    if len(xs) < config.plane_min_valid_points:\n        raise ValueError(f\"{name} plane has too few valid pixels: {len(xs)}\")\n    stride = max(1, len(xs) // 30000)\n    xs = xs[::stride].astype(np.float64)\n    ys = ys[::stride].astype(np.float64)\n    values = depth[ys.astype(int), xs.astype(int)].astype(np.float64)\n    keep = (\n        values <= np.percentile(values, config.plane_percentile)\n        if use_low_percentile\n        else np.ones(values.shape, dtype=bool)\n    )\n    for _ in range(5):\n        if np.count_nonzero(keep) < config.plane_min_valid_points:\n            break\n        design = np.column_stack((xs[keep], ys[keep], np.ones(np.count_nonzero(keep))))\n        coefficients = np.linalg.lstsq(design, values[keep], rcond=None)[0]\n        residual = values - (\n            coefficients[0] * xs + coefficients[1] * ys + coefficients[2]\n        )\n        median = np.median(residual[keep])\n        mad = np.median(np.abs(residual[keep] - median))\n        keep = np.abs(residual - median) <= max(50.0, 4.4478 * mad)\n    if np.count_nonzero(keep) < config.plane_min_valid_points:\n        raise ValueError(f\"{name} plane fit retained too few pixels\")\n    return {\n        \"name\": name,\n        \"coefficients\": [float(value) for value in coefficients],\n        \"valid_points\": int(np.count_nonzero(keep)),\n    }",
+      "calls": [],
+      "covered_by": "algorithm.vision3d.measurement.height_measurement.fit_platform_plane",
+      "owner": null,
+      "records": {
+        "HeightConfig": [
+          {
+            "name": "platform_roi_offsets",
+            "annotation": "tuple[tuple[float, float, float, float], ...]",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "invalid_values",
+            "annotation": "tuple[int, ...]",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "gray_offset",
+            "annotation": "float",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "vertical_resolution_mm",
+            "annotation": "float",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "height_percentile",
+            "annotation": "float",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "plane_percentile",
+            "annotation": "float",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "plane_min_valid_points",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "max_wire_platform_height_mm",
+            "annotation": "float",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "max_solder_platform_height_mm",
+            "annotation": "float",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "max_solder_chip_height_mm",
+            "annotation": "float",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "chip_min_valid_points",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "thin_solder_end_ratio",
+            "annotation": "float",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "thin_solder_search_dilation_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "platform_local_ring_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "semantic_exclusion_dilation_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "wire_measurement_erode_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "thin_measurement_erode_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "bond_measurement_erode_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          },
+          {
+            "name": "thin_solder_measurement_erode_px",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "algorithm.vision3d.depth.tilt_correction.correct_smartray_pitch.<locals>.project_strip",
+      "file": "algorithm/vision3d/depth/tilt_correction.py",
+      "line": 175,
+      "end_line": 239,
+      "name": "project_strip",
+      "qualname": "correct_smartray_pitch.<locals>.project_strip",
+      "module": "algorithm.vision3d.depth.tilt_correction",
+      "kind": "nested",
+      "ncalls": 2,
+      "tottime": 0.3046798,
+      "cumtime": 0.4211033,
+      "share": 0.012422907406848977,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "nested function",
+        "writes global state",
+        "not deterministic: time.perf_counter"
+      ],
+      "warnings": [
+        "already uses np, less to gain",
+        "missing type hints, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "span",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        }
+      ],
+      "returns": null,
+      "source": "    def project_strip(span):\n        started = tick = time.perf_counter()\n        durations = {}\n        # Local clocks avoid a shared dictionary/log lock on every substep.\n        def checkpoint(name):\n            nonlocal tick\n            now = time.perf_counter()\n            durations[name] = (now-tick)*1000\n            tick = now\n        left, right = span\n        source = depth[:, left:right] if axis == 'rows' else depth[left:right, :]\n        target = output[:, left:right] if axis == 'rows' else output[left:right, :]\n        target.fill(0)\n        row_offset, col_offset = (0, left) if axis == 'rows' else (left, 0)\n        if want2:\n            image_target = corrected_image[:, left:right] if axis == 'rows' else corrected_image[left:right, :]\n            image_target.fill(0)\n        th, tw = source.shape\n        checkpoint('pitch_strip_clear_work_ms')\n        rows, cols = np.nonzero((source > 0) & (source < 65535))\n        input_count = len(rows)\n        checkpoint('pitch_valid_points_work_ms')\n        codes = source[rows, cols]\n        mapped = shifts[codes]\n        raw = values[codes]\n        checkpoint('pitch_lookup_work_ms')\n        # Keep q + continuous shift before rint. Rounding only the shift would\n        # change half-pixel ties and coordinate-addition rounding.\n        np.add(mapped, rows if axis == 'rows' else cols, out=mapped)\n        np.rint(mapped, out=mapped)\n        checkpoint('pitch_round_coordinates_work_ms')\n        valid = (mapped >= 0) & (mapped < (th if axis == 'rows' else tw)) & (raw != 0)\n        dst = mapped[valid].astype(np.intp)\n        if axis == 'rows':\n            dst *= w\n            dst += cols[valid] + col_offset\n        else:\n            dst += (rows[valid] + row_offset)*w\n        raw = raw[valid]\n        checkpoint('pitch_filter_indices_work_ms')\n        np.maximum.at(output_flat, dst, raw)\n        checkpoint('pitch_scatter_max_work_ms')\n        if want2:\n            # Reuse the same projected points instead of projecting a second\n            # time. Ties choose the greatest source index along the scan axis,\n            # exactly as in the original whole-board algorithm.\n            src = rows[valid]*tw + cols[valid]\n            winners = np.full(th*tw, -1, np.int64)\n            select = raw == output_flat[dst]\n            rr, cc = np.divmod(dst, w)\n            local_dst = (rr-row_offset)*tw + cc-col_offset\n            np.maximum.at(winners, local_dst[select], src[select])\n            target_rows, target_cols = np.nonzero(winners.reshape(th, tw) >= 0)\n            chosen = winners.reshape(th, tw)[target_rows, target_cols]\n            source_rows, source_cols = np.divmod(chosen, tw)\n            corrected_image[target_rows+row_offset, target_cols+col_offset] = image[\n                source_rows+row_offset, source_cols+col_offset]\n        checkpoint('pitch_intensity_work_ms')\n        output_count = int(np.count_nonzero(target))\n        checkpoint('pitch_output_count_work_ms')\n        return dict(span=[int(left), int(right)], timings=durations,\n                            wall_ms=(time.perf_counter()-started)*1000,\n                            start_delay_ms=(started-dispatched)*1000,\n                            input_valid_points=input_count, projected_points=len(dst),\n                            output_valid_points=output_count)",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "algorithm.vision3d.measurement.joint_geometry.JointGeometry._measure_piece.<locals>.prepare_thin",
+      "file": "algorithm/vision3d/measurement/joint_geometry.py",
+      "line": 165,
+      "end_line": 167,
+      "name": "prepare_thin",
+      "qualname": "JointGeometry._measure_piece.<locals>.prepare_thin",
+      "module": "algorithm.vision3d.measurement.joint_geometry",
+      "kind": "nested",
+      "ncalls": 10,
+      "tottime": 0.00017040000000000002,
+      "cumtime": 0.3632685,
+      "share": 0.010716731356237097,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "nested function"
+      ],
+      "warnings": [
+        "missing type hints, types are inferred from recorded calls"
+      ],
+      "params": [],
+      "returns": null,
+      "source": "        @cache\n        def prepare_thin():\n            timed_call(\"height_prepare_thin_ms\", self._prepare_thin_parts, instances)",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "algorithm.vision2d.silver_inspection._MaskUnionCache.components",
+      "file": "algorithm/vision2d/silver_inspection.py",
+      "line": 495,
+      "end_line": 508,
+      "name": "components",
+      "qualname": "_MaskUnionCache.components",
+      "module": "algorithm.vision2d.silver_inspection",
+      "kind": "method",
+      "ncalls": 9,
+      "tottime": 0.007187000000000001,
+      "cumtime": 0.3625726,
+      "share": 0.010696201711220243,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "method (module-level functions and @staticmethods only for now)"
+      ],
+      "warnings": [
+        "calls _key, they get ported together with it",
+        "missing type hints, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "self",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "name",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        }
+      ],
+      "returns": null,
+      "source": "    def components(self, name):\n        key = _key(name)\n        if key not in self.component_cache:\n            mask, _ = self.union((name,))\n            x, y, width, height = cv2.boundingRect(mask.astype(np.uint8))\n            # Keep the global 2x2 CCL scan alignment and component order.\n            left, top = x // 2 * 2, y // 2 * 2\n            local = mask[top:y+height, left:x+width].astype(np.uint8)\n            count, labels, stats, _ = cv2.connectedComponentsWithStats(local, 8)\n            stats = stats.copy()\n            stats[1:, cv2.CC_STAT_LEFT] += left\n            stats[1:, cv2.CC_STAT_TOP] += top\n            self.component_cache[key] = count, labels, stats, (left, top)\n        return self.component_cache[key]",
+      "calls": [
+        "_key"
+      ],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "algorithm.execution.workers.cpu_2d_worker.compute.<locals>.public",
+      "file": "algorithm/execution/workers/cpu_2d_worker.py",
+      "line": 24,
+      "end_line": 29,
+      "name": "public",
+      "qualname": "compute.<locals>.public",
+      "module": "algorithm.execution.workers.cpu_2d_worker",
+      "kind": "nested",
+      "ncalls": 10,
+      "tottime": 0.0038025,
+      "cumtime": 0.360939,
+      "share": 0.010648009114439765,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "nested function"
+      ],
+      "warnings": [
+        "missing type hints, types are inferred from recorded calls"
+      ],
+      "params": [],
+      "returns": null,
+      "source": "    def public():\n        result = []\n        for item in instances:\n            with measure(\"public_2d_geometry_work_ms\"):\n                result.append(geometry.public_instance(item, crop_box))\n        return result",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "algorithm.vision3d.measurement.joint_geometry.JointGeometry._prepare_thin_parts",
+      "file": "algorithm/vision3d/measurement/joint_geometry.py",
+      "line": 393,
+      "end_line": 401,
+      "name": "_prepare_thin_parts",
+      "qualname": "JointGeometry._prepare_thin_parts",
+      "module": "algorithm.vision3d.measurement.joint_geometry",
+      "kind": "method",
+      "ncalls": 10,
+      "tottime": 0.0179961,
+      "cumtime": 0.3584985,
+      "share": 0.010576012277733866,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "method (module-level functions and @staticmethods only for now)"
+      ],
+      "warnings": [
+        "missing type hints, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "self",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        },
+        {
+          "name": "wires",
+          "annotation": null,
+          "default": null,
+          "kwonly": false
+        }
+      ],
+      "returns": null,
+      "source": "    def _prepare_thin_parts(self, wires):\n        # Owned by this piece; children only read these arrays. Rebuild once\n        # per measurement so a later run cannot reuse a previous split ratio.\n        for wire in wires:\n            if wire[\"class_name\"].lower() == \"thin\":\n                middle, endpoints = self._joint_ops.split_thin_mask(\n                    wire[\"_mask_2d_array\"], self.height_config.thin_solder_end_ratio)\n                wire[\"_thin_wire_mask_2d\"] = middle\n                wire[\"_thin_solder_masks_2d\"] = endpoints",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    }
+  ],
+  "ports": {},
+  "bench": null
+}

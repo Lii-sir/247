@@ -92,7 +92,19 @@
       </div>
     </aside>
 
-    <article class="workspace">
+    <article class="workspace" data-view="split">
+      <div class="workspace-tabs" role="tablist" aria-label="工作区视图">
+        <div class="tab-buttons">
+          <button id="tabFlow" type="button" role="tab" aria-selected="false" data-tab="flow">流程编排</button>
+          <button id="tabReport" type="button" role="tab" aria-selected="false" data-tab="report">结果复核 <span id="reportBadge" class="tab-badge" hidden>新</span></button>
+          <button id="tabSplit" type="button" role="tab" aria-selected="true" data-tab="split" class="active">同屏对照</button>
+        </div>
+        <div class="tab-tools">
+          <button id="presetStandardFlow" type="button" class="ghost" title="一键生成标准流程：全板 2D → 启动 Pitch → 全板 Pitch 就绪 3D">⚡ 标准 2D→Pitch→3D</button>
+          <button id="scrollToTop" type="button" class="ghost" title="回到顶部">↑ 顶部</button>
+        </div>
+      </div>
+
       <section class="workflow card" aria-labelledby="flowTitle">
         <div class="workflow-header">
           <div>

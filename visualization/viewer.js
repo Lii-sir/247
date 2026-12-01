@@ -760,6 +760,7 @@
     canvas.addEventListener("pointermove", (event) => { const view = state.views[canvas.id]; if (!view.drag) return; view.x += event.clientX - view.drag.x; view.y += event.clientY - view.drag.y; view.drag = { x: event.clientX, y: event.clientY }; view.fitted = true; renderAll(); });
     canvas.addEventListener("pointerup", () => { state.views[canvas.id].drag = null; });
     canvas.addEventListener("pointercancel", () => { state.views[canvas.id].drag = null; });
+    canvas.addEventListener("dblclick", () => { state.views[canvas.id].fitted = false; renderAll(); });
   }
 
   $("alignment-alpha").addEventListener("input",event=>{state.alignmentAlpha=Math.max(0,Math.min(1,Number(event.target.value)/100));renderAlignment(selectedPiece());});
@@ -797,6 +798,26 @@
   });
   $("export-json").addEventListener("click", () => { const blob = new Blob([JSON.stringify(workflow?report.response:data.response, null, 2)], { type: "application/json" }); const link = document.createElement("a"); link.href = URL.createObjectURL(blob); link.download = workflow?"workflow-result.json":`${data.board_id || "detection"}-response.json`; link.click(); URL.revokeObjectURL(link.href); });
   bindCanvas($("canvas2d")); bindCanvas($("canvas3d")); bindCanvas($("canvasAlignment"));
+  window.addEventListener("keydown", (event) => {
+    if (event.target && ["INPUT", "SELECT", "TEXTAREA"].includes(event.target.tagName)) return;
+    const list = pieces();
+    if (!list.length) return;
+    if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+      const idx = list.findIndex((item) => Number(item.piece_id) === state.selected);
+      if (idx < 0) return;
+      const next = idx + (event.key === "ArrowRight" ? 1 : -1);
+      if (next >= 0 && next < list.length) {
+        event.preventDefault();
+        state.selected = Number(list[next].piece_id);
+        state.highlight = null;
+        resetViews();
+        renderAll();
+      }
+    } else if (event.key === "f" || event.key === "F") {
+      resetViews();
+      renderAll();
+    }
+  });
   window.addEventListener("resize", () => { state.views.canvas2d.fitted = false; state.views.canvas3d.fitted = false; state.views.canvasAlignment.fitted = false; renderAll(); });
   renderTimeline();
   bindWorkflowBoards();
