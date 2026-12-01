@@ -344,7 +344,7 @@ class BoardPipeline:
                 try:
                     data = result.result()
                     if phase == "gpu" and not ordered_checks:
-                        launch("geometry", self.cpu_pool, self.detector.prepare_joint_piece)
+                        launch("geometry", self.postprocess_pool, self.detector.prepare_joint_piece)
                     elif phase == "silver_prepare":
                         value["silver_boundary"] = data
                 except Exception as exc:
@@ -368,7 +368,14 @@ class BoardPipeline:
 
             if not ordered_checks:
                 launch("silver_prepare", self.silver_pool, self.detector.prepare_silver_boundary)
-            launch("gpu", self.gpu_pool, self.detector.infer_2d_piece)
+            gpu_step = (
+                self.detector.infer_2d_yolo
+                if not ordered_checks
+                and hasattr(type(self.detector), "infer_2d_yolo")
+                and "infer_2d_piece" not in self.detector.__dict__
+                else self.detector.infer_2d_piece
+            )
+            launch("gpu", self.gpu_pool, gpu_step)
             branch_finished()
 
         try:

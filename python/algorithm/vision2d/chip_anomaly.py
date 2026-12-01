@@ -211,18 +211,38 @@ def _resolve_device(requested: str) -> torch.device:
     return device
 
 
-def _preprocess(image_bgr: np.ndarray, image_size: int, device: torch.device) -> torch.Tensor:
+_UINT8_TO_FLOAT32 = np.arange(256, dtype=np.float32) / 255.0
+
+
+def _resize_chip_rgb(image_bgr: np.ndarray, image_size: int) -> np.ndarray:
     rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
     resized = Image.fromarray(rgb).resize(
         (image_size, image_size), Image.Resampling.BILINEAR
     )
-    array = np.asarray(resized, dtype=np.float32) / 255.0
-    tensor = torch.from_numpy(np.transpose(array, (2, 0, 1))).unsqueeze(0)
-    return tensor.to(device)
+    return np.asarray(resized, dtype=np.uint8)
+
+
+def _tensor_from_resized_rgb(
+    resized_rgb: np.ndarray, device: torch.device, cuda_lut: torch.Tensor | None = None
+) -> torch.Tensor:
+    if device.type == "cuda" and cuda_lut is not None:
+        u8 = torch.from_numpy(np.ascontiguousarray(resized_rgb)).to(device)
+        return cuda_lut[u8.to(torch.int32)].permute(2, 0, 1).unsqueeze(0).contiguous()
+    chw = np.ascontiguousarray(np.transpose(_UINT8_TO_FLOAT32[resized_rgb], (2, 0, 1)))
+    return torch.from_numpy(chw).unsqueeze(0).to(device)
+
+
+def _preprocess(image_bgr: np.ndarray, image_size: int, device: torch.device) -> torch.Tensor:
+    resized = _resize_chip_rgb(image_bgr, image_size)
+    return _tensor_from_resized_rgb(resized, device)
 
 
 def _pooled_topk(
-    anomaly_map: torch.Tensor, kernel: int, topk_ratio: float
+    anomaly_map: torch.Tensor,
+    kernel: int,
+    topk_ratio: float,
+    *,
+    denom_cache: Dict[tuple[int, int, int], torch.Tensor] | None = None,
 ) -> tuple[float, torch.Tensor]:
     if kernel < 1 or kernel % 2 == 0:
         raise ValueError("EfficientAD pool kernels must be positive odd integers")
@@ -231,12 +251,17 @@ def _pooled_topk(
         anomaly_map, kernel_size=kernel, stride=1, padding=padding,
         divisor_override=1,
     )
-    valid = torch.ones_like(anomaly_map)
-    pooled_count = torch_functional.avg_pool2d(
-        valid, kernel_size=kernel, stride=1, padding=padding,
-        divisor_override=1,
-    )
-    pooled = pooled_sum / pooled_count.clamp_min(1)
+    cache_key = (int(anomaly_map.shape[-2]), int(anomaly_map.shape[-1]), kernel)
+    denom = denom_cache.get(cache_key) if denom_cache is not None else None
+    if denom is None:
+        valid = torch.ones_like(anomaly_map)
+        denom = torch_functional.avg_pool2d(
+            valid, kernel_size=kernel, stride=1, padding=padding,
+            divisor_override=1,
+        ).clamp_min(1)
+        if denom_cache is not None:
+            denom_cache[cache_key] = denom
+    pooled = pooled_sum / denom
     values = pooled.reshape(-1)
     count = max(1, int(math.ceil(values.numel() * topk_ratio)))
     score = float(torch.topk(values, count, largest=True, sorted=False).values.mean())
@@ -250,6 +275,8 @@ def _scores_and_response(
     score_mode: str | None = None,
     score_pool_kernel: int | None = None,
     threshold: float | None = None,
+    *,
+    denom_cache: Dict[tuple[int, int, int], torch.Tensor] | None = None,
 ) -> tuple[Dict[str, float], np.ndarray, np.ndarray, list[int]]:
     method = calibration.get("score_method") or {}
     method_name = method.get("name")
@@ -262,7 +289,6 @@ def _scores_and_response(
         method["pool_kernel"] = int(runtime_kernel or 7)
     threshold = _effective_threshold(calibration, force_pool_top, threshold)
     topk_ratio = float(method.get("topk_ratio", model_config.get("score_topk_ratio", 0.001)))
-    raw_map = anomaly_map[0, 0].detach().cpu().numpy().astype(np.float32, copy=True)
 
     if method_name == MULTISCALE_SCORE_METHOD:
         normalized_maps = []
@@ -271,7 +297,9 @@ def _scores_and_response(
         scores: Dict[str, float] = {"score_max": float(anomaly_map.max())}
         for value in method.get("pool_kernels", []):
             kernel = int(value)
-            raw_score, pooled = _pooled_topk(anomaly_map, kernel, topk_ratio)
+            raw_score, pooled = _pooled_topk(
+                anomaly_map, kernel, topk_ratio, denom_cache=denom_cache
+            )
             reference = method["normalization"][str(kernel)]
             median = float(reference["median"])
             denominator = float(reference["denominator"])
@@ -301,7 +329,9 @@ def _scores_and_response(
 
     if method_name == SINGLE_SCALE_SCORE_METHOD:
         kernel = int(method.get("pool_kernel", model_config.get("score_pool_kernel", 21)))
-        score, pooled = _pooled_topk(anomaly_map, kernel, topk_ratio)
+        score, pooled = _pooled_topk(
+            anomaly_map, kernel, topk_ratio, denom_cache=denom_cache
+        )
         response = pooled[0, 0].detach().cpu().numpy().astype(np.float32)
         normalizations = method.get("normalization") or {}
         normalization = normalizations if "median" in normalizations else normalizations.get(str(kernel))
@@ -318,6 +348,7 @@ def _scores_and_response(
 
     if method_name not in (None, TOP_SCORE_METHOD):
         raise ValueError(f"unsupported EfficientAD score method: {method_name}")
+    raw_map = anomaly_map[0, 0].detach().cpu().numpy().astype(np.float32, copy=True)
     score = float(anomaly_map.max())
     binary = raw_map > max(0.0, threshold) if score > threshold else np.zeros_like(raw_map, bool)
     return {"score": score, "score_topk": score, "score_max": score}, raw_map, binary, [1] if score > threshold else []
@@ -417,20 +448,29 @@ class _LoadedPredictor:
         self.model.load_state_dict(saved["model_state"], strict=True)
         self.model.to(device).eval()
         self._lock = threading.RLock()
+        self._cuda_lut = torch.from_numpy(_UINT8_TO_FLOAT32).to(device) if device.type == "cuda" else None
+        self._denom_cache: Dict[tuple[int, int, int], torch.Tensor] = {}
 
     def warmup(self) -> None:
         dummy = np.zeros((self.image_size, self.image_size, 3), dtype=np.uint8)
-        tensor = _preprocess(dummy, self.image_size, self.device)
+        tensor = _tensor_from_resized_rgb(dummy, self.device, self._cuda_lut)
         with self._lock, torch.inference_mode():
             prediction = self.model(tensor)
-            _scores_and_response(prediction.anomaly_map, self.calibration, self.config)
+            _scores_and_response(
+                prediction.anomaly_map, self.calibration, self.config,
+                denom_cache=self._denom_cache,
+            )
         if self.device.type == "cuda":
             torch.cuda.current_stream(self.device).synchronize()
 
-    def predict(self, crop: np.ndarray, *, score_mode: str | None = None,
-                score_pool_kernel: int | None = None,
-                threshold: float | Dict[str, float] | None = None) -> tuple[Dict[str, Any], Dict[str, Any]]:
-        tensor = timed_call("efficientad_preprocess_ms", _preprocess, crop, self.image_size, self.device)
+    def forward_resized(
+        self,
+        resized_rgb: np.ndarray,
+        *,
+        score_mode: str | None = None,
+        score_pool_kernel: int | None = None,
+        threshold: float | Dict[str, float] | None = None,
+    ) -> Dict[str, Any]:
         active_mode = score_mode or self.config.get("score_mode")
         pool_top = str(active_mode or "").strip().casefold() in {"pool+top", "pool-top", "pooltop"}
         runtime_threshold = model_threshold(threshold, self.name)
@@ -440,15 +480,41 @@ class _LoadedPredictor:
             self.calibration, pool_top, runtime_threshold
         )
         with self._lock, torch.inference_mode():
+            tensor = timed_call(
+                "efficientad_h2d_ms", _tensor_from_resized_rgb,
+                resized_rgb, self.device, self._cuda_lut,
+            )
             if cuda_sync_enabled() and self.device.type == "cuda":
                 timed_call("efficientad_cuda_before_ms", torch.cuda.synchronize, self.device)
             prediction = timed_call("efficientad_forward_enqueue_ms", self.model, tensor)
             if cuda_sync_enabled() and self.device.type == "cuda":
                 timed_call("efficientad_cuda_after_ms", torch.cuda.synchronize, self.device)
-            scores, response, binary, active_scales = timed_call("efficientad_score_and_response_ms", _scores_and_response,
+            scores, response, binary, active_scales = timed_call(
+                "efficientad_score_and_response_ms", _scores_and_response,
                 prediction.anomaly_map, self.calibration, self.config,
-                score_mode, score_pool_kernel, runtime_threshold
+                score_mode, score_pool_kernel, runtime_threshold,
+                denom_cache=self._denom_cache,
             )
+        return {
+            "scores": scores,
+            "response": response,
+            "binary": binary,
+            "active_scales": active_scales,
+            "effective_threshold": effective_threshold,
+            "runtime_threshold": runtime_threshold,
+            "pool_top": pool_top,
+            "score_mode": score_mode,
+            "score_pool_kernel": score_pool_kernel,
+        }
+
+    def finalize_forward(self, forward_result: Dict[str, Any]) -> tuple[Dict[str, Any], Dict[str, Any]]:
+        scores = forward_result["scores"]
+        binary = forward_result["binary"]
+        effective_threshold = forward_result["effective_threshold"]
+        runtime_threshold = forward_result["runtime_threshold"]
+        pool_top = forward_result["pool_top"]
+        score_mode = forward_result["score_mode"]
+        score_pool_kernel = forward_result["score_pool_kernel"]
         score = float(scores["score"])
         boxes = timed_call("efficientad_component_boxes_ms", _component_boxes, binary, self.config.get("localization", {}))
         return ({
@@ -461,7 +527,7 @@ class _LoadedPredictor:
             "prediction": "NG" if score > effective_threshold else "OK",
             "decision_rule": "score > threshold",
             "is_ok": bool(score <= effective_threshold),
-            "active_scales": active_scales,
+            "active_scales": forward_result["active_scales"],
             "score_mode": score_mode or self.config.get("score_mode") or self.calibration.get("score_method", {}).get("name"),
             "score_pool_kernel": score_pool_kernel or self.config.get("score_pool_kernel") or self.calibration.get("score_method", {}).get("pool_kernel"),
             "threshold_source": (
@@ -470,11 +536,21 @@ class _LoadedPredictor:
                 "checkpoint_threshold"
             ),
         }, {
-            "response": response,
+            "response": forward_result["response"],
             "binary": binary,
             "boxes": boxes,
             "display_max": float(self.calibration.get("display_max", max(1.0, effective_threshold))),
         })
+
+    def predict(self, crop: np.ndarray, *, score_mode: str | None = None,
+                score_pool_kernel: int | None = None,
+                threshold: float | Dict[str, float] | None = None) -> tuple[Dict[str, Any], Dict[str, Any]]:
+        resized = timed_call("efficientad_preprocess_ms", _resize_chip_rgb, crop, self.image_size)
+        forward_result = self.forward_resized(
+            resized, score_mode=score_mode,
+            score_pool_kernel=score_pool_kernel, threshold=threshold,
+        )
+        return self.finalize_forward(forward_result)
 
 
 class ChipAnomalyInspector:
@@ -533,17 +609,17 @@ class ChipAnomalyInspector:
     def _model_name(self, aspect_ratio: float) -> str:
         return str(self._model_rule(aspect_ratio)["model"])
 
-    def inspect(
+    def prepare_inspection(
         self,
         image: np.ndarray,
         instances: list[Dict[str, Any]],
         crop_box: Sequence[int],
         *,
-        include_visualization: bool = False,
         threshold: float | Dict[str, float] | None = None,
     ) -> Dict[str, Any]:
+        """Run CPU-only contour, perspective rectification, and resize outside GPU locks."""
         if not self.enabled:
-            return {"enabled": False, "status": "disabled", "is_ok": None, "chips": []}
+            return {"ready_output": {"enabled": False, "status": "disabled", "is_ok": None, "chips": []}}
         thresholds = validate_threshold(threshold, {rule["model"] for rule in self.config["aspect_ratio_models"]})
         chips = [
             item for item in instances
@@ -551,10 +627,9 @@ class ChipAnomalyInspector:
             and isinstance(item.get("mask"), np.ndarray)
         ]
         if not chips:
-            return {"enabled": True, "status": "no_chip", "is_ok": False, "chips": []}
+            return {"ready_output": {"enabled": True, "status": "no_chip", "is_ok": False, "chips": []}}
 
-        results, skipped = [], []
-        visualizations = []
+        items, skipped = [], []
         for instance in chips:
             note("efficientad_chip_begin", instance_id=instance.get("instance_id"), cuda_sync=cuda_sync_enabled())
             try:
@@ -577,13 +652,89 @@ class ChipAnomalyInspector:
             runtime_threshold = model_threshold(thresholds, model_name)
             if runtime_threshold is None:
                 runtime_threshold = model_threshold(self.config.get("threshold"), model_name)
-            prediction, artifacts = timed_call("efficientad_chip_predict_ms", predictor.predict,
-                crop,
-                score_mode=self.config.get("score_mode"),
-                score_pool_kernel=self.config.get("score_pool_kernel"),
-                threshold=runtime_threshold,
-            )
-            inverse = np.linalg.inv(matrix)
+            resized = None
+            if isinstance(predictor, _LoadedPredictor):
+                resized = timed_call("efficientad_preprocess_ms", _resize_chip_rgb, crop, predictor.image_size)
+            items.append({
+                "instance": instance,
+                "crop": crop,
+                "resized": resized,
+                "ratio": ratio,
+                "correction": correction,
+                "corners": corners,
+                "matrix": matrix,
+                "model_rule": model_rule,
+                "model_name": model_name,
+                "image_size": int(predictor.image_size),
+                "runtime_threshold": runtime_threshold,
+            })
+        if not items:
+            output: Dict[str, Any] = {
+                "enabled": True,
+                "status": "skipped",
+                "is_ok": None,
+                "ratio_definition": "long_side / short_side",
+                "aspect_ratio_models": [
+                    {"range": [float(rule["min"]), float(rule["max"])], "model": str(rule["model"])}
+                    for rule in self.config["aspect_ratio_models"]
+                ],
+                "chips": [],
+            }
+            if skipped:
+                output["skipped_chips"] = skipped
+            return {"ready_output": output}
+        return {"items": items, "skipped": skipped}
+
+    def infer_prepared(self, plan: Dict[str, Any]) -> None:
+        """Execute only the GPU forward/scoring pass for prepared chips."""
+        if "ready_output" in plan:
+            return
+        for item in plan["items"]:
+            model_name = item["model_name"]
+            predictor = self.predictors.get(model_name)
+            if predictor is None:
+                raise RuntimeError(f"EfficientAD model {model_name!r} is not loaded")
+            if isinstance(predictor, _LoadedPredictor) and item["resized"] is not None:
+                item["forward_result"] = timed_call(
+                    "efficientad_chip_predict_ms", predictor.forward_resized,
+                    item["resized"],
+                    score_mode=self.config.get("score_mode"),
+                    score_pool_kernel=self.config.get("score_pool_kernel"),
+                    threshold=item["runtime_threshold"],
+                )
+            else:
+                item["legacy_result"] = timed_call(
+                    "efficientad_chip_predict_ms", predictor.predict,
+                    item["crop"],
+                    score_mode=self.config.get("score_mode"),
+                    score_pool_kernel=self.config.get("score_pool_kernel"),
+                    threshold=item["runtime_threshold"],
+                )
+
+    def finalize_inspection(
+        self,
+        plan: Dict[str, Any],
+        *,
+        include_visualization: bool = False,
+    ) -> Dict[str, Any]:
+        """Run CPU box extraction and coordinate inverse-mapping outside GPU locks."""
+        if "ready_output" in plan:
+            output = dict(plan["ready_output"])
+            if include_visualization and output.get("enabled"):
+                output["_visualizations"] = []
+            return output
+        results, visualizations = [], []
+        for item in plan["items"]:
+            instance = item["instance"]
+            crop = item["crop"]
+            model_name = item["model_name"]
+            model_rule = item["model_rule"]
+            if "forward_result" in item:
+                predictor = self.predictors[model_name]
+                prediction, artifacts = predictor.finalize_forward(item["forward_result"])
+            else:
+                prediction, artifacts = item["legacy_result"]
+            inverse = np.linalg.inv(item["matrix"])
             anomaly_boxes = []
             for box in artifacts["boxes"]:
                 crop_xyxy, polygon = _map_box_to_image(
@@ -597,14 +748,14 @@ class ChipAnomalyInspector:
                 "instance_id": int(instance.get("instance_id", 0)),
                 "class_name": str(instance.get("class_name", "")),
                 "model": model_name,
-                "aspect_ratio": float(ratio),
+                "aspect_ratio": float(item["ratio"]),
                 "model_aspect_ratio_range": [
                     float(model_rule["min"]), float(model_rule["max"])
                 ],
-                "rectification_angle_deg": float(correction),
-                "rectangle": np.rint(corners).astype(int).tolist(),
+                "rectification_angle_deg": float(item["correction"]),
+                "rectangle": np.rint(item["corners"]).astype(int).tolist(),
                 "rectified_size": [int(crop.shape[1]), int(crop.shape[0])],
-                "model_input_size": [predictor.image_size, predictor.image_size],
+                "model_input_size": [item["image_size"], item["image_size"]],
                 "anomaly_boxes": anomaly_boxes,
                 **prediction,
             }
@@ -622,7 +773,7 @@ class ChipAnomalyInspector:
                     "display_max": artifacts["display_max"],
                     "result": result,
                 })
-        is_ok = all(item["is_ok"] for item in results) if results else None
+        is_ok = all(entry["is_ok"] for entry in results) if results else None
         output = {
             "enabled": True,
             "status": "skipped" if is_ok is None else "ok" if is_ok else "anomaly",
@@ -637,11 +788,24 @@ class ChipAnomalyInspector:
             ],
             "chips": results,
         }
-        if skipped:
-            output["skipped_chips"] = skipped
+        if plan["skipped"]:
+            output["skipped_chips"] = plan["skipped"]
         if include_visualization:
             output["_visualizations"] = visualizations
         return output
+
+    def inspect(
+        self,
+        image: np.ndarray,
+        instances: list[Dict[str, Any]],
+        crop_box: Sequence[int],
+        *,
+        include_visualization: bool = False,
+        threshold: float | Dict[str, float] | None = None,
+    ) -> Dict[str, Any]:
+        plan = self.prepare_inspection(image, instances, crop_box, threshold=threshold)
+        self.infer_prepared(plan)
+        return self.finalize_inspection(plan, include_visualization=include_visualization)
 
     def release(self) -> None:
         self.predictors.clear()

@@ -1,8 +1,16 @@
 """Share exact nearest-neighbor sampling across masks in the same 2D crop."""
 from dataclasses import dataclass
+from functools import lru_cache
 
 import cv2
 import numpy as np
+
+
+@lru_cache(maxsize=4)
+def _encoded_source_grid(height: int, width: int, stride: int) -> np.ndarray:
+    grid = np.arange(height, dtype=np.float32)[:, None] * stride + np.arange(width, dtype=np.float32)
+    grid.setflags(write=False)
+    return grid
 
 
 @dataclass(frozen=True)
@@ -34,11 +42,16 @@ class CropMaskProjection:
             return None
         offset_x, offset_y = crop_box[:2]
         transform = matrix @ np.array([[1., 0., offset_x], [0., 1., offset_y], [0., 0., 1.]])
-        encoded = np.arange(height, dtype=np.float32)[:, None] * stride + np.arange(width, dtype=np.float32)
+        encoded = _encoded_source_grid(height, width, stride)
         sampled = cv2.warpPerspective(encoded, transform, depth_shape[::-1], flags=cv2.INTER_NEAREST,
                                       borderMode=cv2.BORDER_CONSTANT, borderValue=-1).astype(np.int32)
-        source_x = (sampled & (stride - 1)).astype(np.int16)
-        source_y = (sampled >> shift).astype(np.int16)
+        temp = np.empty(depth_shape, dtype=np.int32)
+        np.bitwise_right_shift(sampled, shift, out=temp)
+        source_y = np.empty(depth_shape, dtype=np.int16)
+        np.copyto(source_y, temp, casting="unsafe")
+        np.bitwise_and(sampled, stride - 1, out=sampled)
+        source_x = np.empty(depth_shape, dtype=np.int16)
+        np.copyto(source_x, sampled, casting="unsafe")
         source_x.setflags(write=False)
         source_y.setflags(write=False)
         return cls(source_shape, transform, source_x, source_y)

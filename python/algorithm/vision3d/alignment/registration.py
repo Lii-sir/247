@@ -71,7 +71,9 @@ def platform_mask_2d(image: np.ndarray, config: RegistrationConfig, *,
         fy=config.scale,
         interpolation=cv2.INTER_AREA,
     )
-    mask = (small > config.threshold_2d).astype(np.uint8) * 255
+    _, mask = cv2.threshold(small, config.threshold_2d, 255, cv2.THRESH_BINARY)
+    if config.morphology_kernel_size <= 1:
+        return mask
     kernel = np.ones(
         (config.morphology_kernel_size, config.morphology_kernel_size),
         dtype=np.uint8,
@@ -83,11 +85,48 @@ def platform_mask_3d(depth_piece: np.ndarray, config: RegistrationConfig) -> np.
     if depth_piece.ndim != 2 or depth_piece.size == 0:
         raise ValueError("3D registration piece must be a non-empty depth image")
     mask = (depth_piece > 0).astype(np.uint8) * 255
+    if config.morphology_kernel_size <= 1:
+        return mask
     kernel = np.ones(
         (config.morphology_kernel_size, config.morphology_kernel_size),
         dtype=np.uint8,
     )
     return cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+
+
+def _match_template_pyramid(search: np.ndarray, template: np.ndarray) -> tuple[float, int, int]:
+    positions = (search.shape[0] - template.shape[0] + 1) * (search.shape[1] - template.shape[1] + 1)
+    if positions >= 20_000 and min(template.shape) >= 64:
+        s4 = cv2.resize(search, (search.shape[1] // 4, search.shape[0] // 4), interpolation=cv2.INTER_AREA)
+        t4 = cv2.resize(template, (template.shape[1] // 4, template.shape[0] // 4), interpolation=cv2.INTER_AREA)
+        if s4.shape[0] > t4.shape[0] and s4.shape[1] > t4.shape[1]:
+            coarse = cv2.matchTemplate(s4, t4, cv2.TM_CCOEFF_NORMED)
+            _, cscore1, _, (cx1, cy1) = cv2.minMaxLoc(coarse)
+            if cscore1 >= 0.5:
+                seeds = [(cx1, cy1)]
+                suppressed = coarse.copy()
+                sy0, sy1 = max(0, cy1 - 4), min(suppressed.shape[0], cy1 + 5)
+                sx0, sx1 = max(0, cx1 - 4), min(suppressed.shape[1], cx1 + 5)
+                suppressed[sy0:sy1, sx0:sx1] = -2.0
+                _, cscore2, _, (cx2, cy2) = cv2.minMaxLoc(suppressed)
+                if cscore2 >= cscore1 - 0.08:
+                    seeds.append((cx2, cy2))
+                best_score = -2.0
+                best_x = best_y = 0
+                for cx, cy in seeds:
+                    rx0 = max(0, cx * 4 - 6)
+                    ry0 = max(0, cy * 4 - 6)
+                    rx1 = min(search.shape[1], cx * 4 + template.shape[1] + 7)
+                    ry1 = min(search.shape[0], cy * 4 + template.shape[0] + 7)
+                    local = cv2.matchTemplate(search[ry0:ry1, rx0:rx1], template, cv2.TM_CCOEFF_NORMED)
+                    _, lscore, _, (lx, ly) = cv2.minMaxLoc(local)
+                    if lscore > best_score:
+                        best_score = float(lscore)
+                        best_x, best_y = rx0 + lx, ry0 + ly
+                return best_score, best_x, best_y
+    response = cv2.matchTemplate(search, template, cv2.TM_CCOEFF_NORMED)
+    _, score, _, (match_x, match_y) = cv2.minMaxLoc(response)
+    return float(score), int(match_x), int(match_y)
 
 
 def register_platform_masks(
@@ -112,8 +151,7 @@ def register_platform_masks(
     search = mask_2d_scaled[sy0:sy1, sx0:sx1]
     if search.shape[0] < template.shape[0] or search.shape[1] < template.shape[1]:
         raise ValueError("2D registration search area is smaller than the 3D template")
-    response = cv2.matchTemplate(search, template, cv2.TM_CCOEFF_NORMED)
-    _, score, _, (match_x, match_y) = cv2.minMaxLoc(response)
+    score, match_x, match_y = _match_template_pyramid(search, template)
     tx = float(x0 - (sx0 + match_x))
     ty = float(y0 - (sy0 + match_y))
     # Keep the historical 2x3 matrix for callers that consume tx/ty, but also
@@ -143,12 +181,45 @@ def register_platform_masks(
     }
 
 
+def prepare_affine_source_mask(
+    image_2d_gray: np.ndarray, values: Dict[str, Any] | None = None
+) -> np.ndarray | None:
+    """Build the compact binary preview-scale 2D mask for affine registration."""
+    values = values or {}
+    if not isinstance(image_2d_gray, np.ndarray) or image_2d_gray.ndim != 2 or image_2d_gray.size == 0:
+        return None
+    preview_scale = float(values.get("preview_scale", 0.5))
+    if not 0 < preview_scale <= 1:
+        return None
+    threshold = int(values.get("threshold_2d", 50))
+    kernel_size = int(values.get("morphology_kernel_size", 1))
+    if kernel_size <= 0:
+        return None
+    small = cv2.resize(
+        image_2d_gray,
+        None,
+        fx=preview_scale,
+        fy=preview_scale,
+        interpolation=cv2.INTER_NEAREST,
+    )
+    if small.dtype == np.uint8 and 0 <= threshold <= 255:
+        _, source_mask = cv2.threshold(small, threshold, 1, cv2.THRESH_BINARY)
+    else:
+        source_mask = (small > threshold).astype(np.uint8)
+    if kernel_size > 1:
+        kernel = np.ones((kernel_size, kernel_size), dtype=np.uint8)
+        source_mask = cv2.morphologyEx(source_mask, cv2.MORPH_CLOSE, kernel)
+    return source_mask
+
+
 def refine_affine_registration(
     image_2d_gray: np.ndarray,
     depth_piece: np.ndarray,
     coarse_registration: Dict[str, Any],
     values: Dict[str, Any] | None = None,
-    *, context: Dict[str, Any] | None = None,
+    *,
+    context: Dict[str, Any] | None = None,
+    source_precomputed: bool = False,
 ) -> Dict[str, Any]:
     """Dynamically fit one six parameter affine transform for one piece.
 
@@ -189,18 +260,27 @@ def refine_affine_registration(
         result["affine_error"] = "dynamic_affine.morphology_kernel_size must be positive"
         return result
 
-    source_mask = (image_2d_gray > threshold).astype(np.uint8)
-    source_mask = cv2.resize(
-        source_mask,
-        None,
-        fx=preview_scale,
-        fy=preview_scale,
-        interpolation=cv2.INTER_NEAREST,
-    )
+    if source_precomputed:
+        source_mask = image_2d_gray
+    else:
+        small = cv2.resize(
+            image_2d_gray,
+            None,
+            fx=preview_scale,
+            fy=preview_scale,
+            interpolation=cv2.INTER_NEAREST,
+        )
+        if small.dtype == np.uint8 and 0 <= threshold <= 255:
+            _, source_mask = cv2.threshold(small, threshold, 1, cv2.THRESH_BINARY)
+        else:
+            source_mask = (small > threshold).astype(np.uint8)
+        if kernel_size > 1:
+            kernel = np.ones((kernel_size, kernel_size), dtype=np.uint8)
+            source_mask = cv2.morphologyEx(source_mask, cv2.MORPH_CLOSE, kernel)
     target_mask = (depth_piece > 0).astype(np.uint8)
-    kernel = np.ones((kernel_size, kernel_size), dtype=np.uint8)
-    source_mask = cv2.morphologyEx(source_mask, cv2.MORPH_CLOSE, kernel)
-    target_mask = cv2.morphologyEx(target_mask, cv2.MORPH_CLOSE, kernel)
+    if kernel_size > 1:
+        kernel = np.ones((kernel_size, kernel_size), dtype=np.uint8)
+        target_mask = cv2.morphologyEx(target_mask, cv2.MORPH_CLOSE, kernel)
     target_height, target_width = target_mask.shape
 
     regions = _affine_regions(values.get("rois"), target_width, target_height,
@@ -415,7 +495,18 @@ def affine_coordinate_context(image_shape, depth_shape, correction=None, image_r
                 depth_size=[int(depth_shape[1]), int(depth_shape[0])], preprocessing=prep)
 
 
-def register_arrays(gray, mask_2d, depth_piece, registration_config, affine_config, correction, *, operations=None):
+def register_arrays(
+    gray,
+    mask_2d,
+    depth_piece,
+    registration_config,
+    affine_config,
+    correction,
+    *,
+    operations=None,
+    source_precomputed: bool = False,
+    image_2d_shape=None,
+):
     """Run coarse registration and affine refinement on one depth piece."""
     make_mask, coarse_registration, refine = (
         (platform_mask_3d, register_platform_masks, refine_affine_registration)
@@ -425,8 +516,11 @@ def register_arrays(gray, mask_2d, depth_piece, registration_config, affine_conf
         registration_config = RegistrationConfig.from_dict(registration_config)
     mask = timed_call("platform_mask_3d_ms", make_mask, depth_piece, registration_config)
     coarse = timed_call("coarse_registration_ms", coarse_registration, mask_2d, mask, registration_config)
-    context = affine_coordinate_context(gray.shape, depth_piece.shape, correction)
-    return timed_call("affine_registration_ms", refine, gray, depth_piece, coarse, affine_config, context=context)
+    context_shape = tuple(image_2d_shape) if image_2d_shape is not None else gray.shape
+    context = affine_coordinate_context(context_shape, depth_piece.shape, correction)
+    extra = {"source_precomputed": True} if source_precomputed and refine is refine_affine_registration else {}
+    return timed_call("affine_registration_ms", refine, gray, depth_piece, coarse, affine_config,
+                      context=context, **extra)
 
 
 def _calibration_seed(profile, context, coarse, preview_scale, lower, upper):
@@ -604,6 +698,9 @@ def _validate_box(box: Sequence[int], name: str) -> None:
         raise ValueError(f"{name} is invalid: {tuple(box)}")
 
 
+_PROCESS_NATIVE_VALIDATED: bool | None = None
+
+
 class _AffineScore:
     """One image/one scoring resolution. Exact keys; no cross-image cache."""
     def __init__(self, source, target, rois, penalty_weight, shear_limit,
@@ -619,8 +716,12 @@ class _AffineScore:
         # overwrite each other's warp or comparison output.
         self._warp_buffer = np.empty(target.shape, dtype=source.dtype) if score_mode == "full" else None
         self._difference_buffers = [np.empty(item.shape, dtype=np.bool_) for item in self.targets]
-        self._native_score = make_scorer(source, target, rois) if score_mode == "full" else None
-        self._native_validated = False
+        self._native_score = (
+            make_scorer(source, target, rois)
+            if score_mode == "full" and _PROCESS_NATIVE_VALIDATED is not False
+            else None
+        )
+        self._native_validated = _PROCESS_NATIVE_VALIDATED is True
         self.cache = {}
         self.calls = self.hits = self.misses = self.warps = 0
         self.native_calls = 0
@@ -669,8 +770,10 @@ class _AffineScore:
         zones = tuple(float(np.count_nonzero(np.not_equal(patch, target, out=difference)) / target.size)
                       for patch,target,difference in zip(patches,self.targets,self._difference_buffers))
         if native_zones is not None:
-            # Validate the initial transform on the exact OpenCV runtime used by this worker.
+            # Validate the initial transform once per worker process on its OpenCV runtime.
+            global _PROCESS_NATIVE_VALIDATED
             self._native_validated = native_zones == zones
+            _PROCESS_NATIVE_VALIDATED = self._native_validated
             if not self._native_validated:
                 self._native_score = None
         return zones

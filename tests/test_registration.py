@@ -260,6 +260,39 @@ class AffineScoreTests(unittest.TestCase):
         self.assertAlmostEqual(captured["score"], float(np.mean(expected_losses)))
         self.assertAlmostEqual(result["affine_score_before"], float(np.mean(expected_losses)))
 
+    def test_precomputed_affine_source_mask_matches_full_gray_refinement(self):
+        rng = np.random.default_rng(20261201)
+        gray = rng.integers(0, 256, (120, 180), dtype=np.uint8)
+        depth = (rng.random((60, 90)) > 0.4).astype(np.uint16) * 33000
+        coarse = {"scale": 0.5, "tx": 0.0, "ty": 0.0,
+                  "homography_2d_to_3d": [[0.5, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 1.0]]}
+        for kernel_size in (1, 3):
+            values = {"preview_scale": 0.5, "threshold_2d": 50, "morphology_kernel_size": kernel_size,
+                      "rois": [[5, 5, 45, 55], [45, 5, 85, 55]], "maxiter": 2, "maxfev": 20}
+            precomputed = registration.prepare_affine_source_mask(gray, values)
+            expected = registration.refine_affine_registration(gray, depth, coarse, values)
+            actual = registration.refine_affine_registration(
+                precomputed, depth, coarse, values, source_precomputed=True
+            )
+            for key in ("matrix_2d_to_3d", "homography_2d_to_3d", "affine_score_before",
+                        "affine_score_after", "affine_zone_losses", "affine_valid", "is_valid"):
+                self.assertEqual(actual[key], expected[key])
+
+    def test_coarse_pyramid_matches_full_match_template_on_large_structured_masks(self):
+        search = np.zeros((320, 380), dtype=np.uint8)
+        cv2.rectangle(search, (93, 77), (255, 221), 255, -1)
+        cv2.circle(search, (170, 145), 35, 0, -1)
+        template = search[60:240, 80:270].copy()
+        cfg = registration.RegistrationConfig(
+            scale=1.0, roi_3d=(0, 0, 190, 180), search_2d_scaled=(0, 0, 380, 320), morphology_kernel_size=1
+        )
+        padded_depth_mask = np.pad(template, ((0, 25), (0, 0)))
+        actual = registration.register_platform_masks(search, padded_depth_mask, cfg)
+        resp = cv2.matchTemplate(search, template, cv2.TM_CCOEFF_NORMED)
+        _, ref_score, _, (mx, my) = cv2.minMaxLoc(resp)
+        self.assertEqual((actual["tx"], actual["ty"]), (-float(mx), -float(my)))
+        self.assertAlmostEqual(actual["score"], float(ref_score), places=6)
+
 
 if __name__ == "__main__":
     unittest.main()

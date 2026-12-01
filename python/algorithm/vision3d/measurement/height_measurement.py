@@ -285,9 +285,8 @@ def split_thin_mask(
     x, y, w, h = bounds if bounds is not None else (0, 0, mask.shape[1], mask.shape[0])
     ys, xs = np.nonzero(mask[y:y+h, x:x+w] > 0)
     ys, xs = ys + y, xs + x
-    empty = np.zeros(mask.shape, dtype=np.uint8)
     if len(xs) < 3:
-        return empty, []
+        return np.zeros(mask.shape, dtype=np.uint8), []
     points = np.column_stack((xs, ys)).astype(np.float64)
     centered = points - points.mean(axis=0)
     _, _, vectors = np.linalg.svd(centered, full_matrices=False)
@@ -295,22 +294,49 @@ def split_thin_mask(
     low_edge, high_edge = float(projection.min()), float(projection.max())
     end_length = (high_edge - low_edge) * end_ratio
     low, high = low_edge + end_length, high_edge - end_length
-    start = empty.copy()
-    end = empty.copy()
-    middle = empty.copy()
-    start[ys[projection <= low], xs[projection <= low]] = 255
-    end[ys[projection >= high], xs[projection >= high]] = 255
     middle_pixels = (projection > low) & (projection < high)
-    middle[ys[middle_pixels], xs[middle_pixels]] = 255
-    solder = [item for item in (start, end) if np.any(item)]
+    middle = np.zeros(mask.shape, dtype=np.uint8)
+    if np.any(middle_pixels):
+        middle[ys[middle_pixels], xs[middle_pixels]] = 255
+    solder = []
+    for selected in (projection <= low, projection >= high):
+        if np.any(selected):
+            part = np.zeros(mask.shape, dtype=np.uint8)
+            part[ys[selected], xs[selected]] = 255
+            solder.append(part)
     return middle, solder
 
 
-def dilate_mask(mask: np.ndarray, radius_px: int) -> np.ndarray:
-    binary = (np.asarray(mask) > 0).astype(np.uint8) * 255
+def dilate_mask(mask: np.ndarray, radius_px: int, *, bounds=None) -> np.ndarray:
+    source = np.asarray(mask)
+    if source.dtype == np.uint8 and bounds is not None:
+        x, y, width, height = bounds
+        out = np.zeros(source.shape, dtype=np.uint8)
+        if not width or not height:
+            return out
+        if radius_px <= 0:
+            out[y:y + height, x:x + width] = (source[y:y + height, x:x + width] > 0).astype(np.uint8) * 255
+            return out
+        x0, y0 = max(0, x - radius_px), max(0, y - radius_px)
+        x1 = min(source.shape[1], x + width + radius_px)
+        y1 = min(source.shape[0], y + height + radius_px)
+        local = (source[y0:y1, x0:x1] > 0).astype(np.uint8) * 255
+        if not np.any(local):
+            return out
+        out[y0:y1, x0:x1] = cv2.dilate(local, _ellipse_kernel(radius_px))
+        return out
+    binary = (source > 0).astype(np.uint8) * 255
     if radius_px <= 0 or not np.any(binary):
         return binary
-    return cv2.dilate(binary, _ellipse_kernel(radius_px))
+    x, y, width, height = cv2.boundingRect(binary)
+    if not width or not height:
+        return binary
+    x0, y0 = max(0, x - radius_px), max(0, y - radius_px)
+    x1 = min(binary.shape[1], x + width + radius_px)
+    y1 = min(binary.shape[0], y + height + radius_px)
+    out = np.zeros_like(binary)
+    out[y0:y1, x0:x1] = cv2.dilate(binary[y0:y1, x0:x1], _ellipse_kernel(radius_px))
+    return out
 
 
 def erode_wire_mask_in_place(mask: np.ndarray, radius_px: int) -> np.ndarray:

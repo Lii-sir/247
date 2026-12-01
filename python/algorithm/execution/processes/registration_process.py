@@ -300,10 +300,15 @@ class RegistrationProcesses:
     def submit(self, preparation_pool, inputs, piece_id, entry, depth, piece, correction,
                registration_config, affine_config, timings, metadata, is_current, log=None):
         def make_payload():
-            arrays = inputs.prepare(piece_id, entry["gray_image"], entry["registration_mask"], depth)
+            precomputed = "affine_source_mask" in entry and "gray_image" not in entry
+            source_2d = entry["affine_source_mask"] if precomputed else entry["gray_image"]
+            arrays = inputs.prepare(piece_id, source_2d, entry["registration_mask"], depth)
+            image_shape = entry.get("image_shape")
+            shape_hw = [int(image_shape[1]), int(image_shape[0])] if precomputed and image_shape else None
             return dict(arrays=arrays, rows=[int(piece["y1"]), int(piece["y2"])],
                         registration_config=asdict(registration_config), affine_config=affine_config,
-                        correction=correction, metadata=metadata)
+                        correction=correction, metadata=metadata,
+                        source_precomputed=precomputed, image_2d_shape=shape_hw)
         return self.submit_task(preparation_pool, inputs, make_payload, timings, metadata, is_current, log)
 
     def submit_task(self, preparation_pool, inputs, make_payload, timings, metadata, is_current,

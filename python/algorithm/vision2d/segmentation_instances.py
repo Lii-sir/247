@@ -7,11 +7,12 @@ import numpy as np
 import torch
 
 
-def extract_instances(result, image_shape, min_area):
+def transfer_instance_crops(result, image_shape):
+    """Copy scaled mask crops and box metadata from GPU to CPU arrays."""
     masks_object = getattr(result, "masks", None)
     boxes = getattr(result, "boxes", None)
     if masks_object is None or boxes is None or not len(masks_object.data):
-        return []
+        return None
 
     masks = masks_object.data
     native = tuple(masks.shape[-2:]) == tuple(image_shape)
@@ -29,6 +30,15 @@ def extract_instances(result, image_shape, min_area):
         metadata = torch.cat((metadata, xyxy), dim=1)
     metadata = metadata.detach().cpu().tolist()
     crops = _transfer_crops(masks, metadata if use_boxes else None, image_shape)
+    names = getattr(result, "names", {}) or {}
+    return crops, metadata, names
+
+
+def build_instances_from_crops(transferred, image_shape, min_area):
+    """Run CPU connected-component labeling on transferred mask crops."""
+    if transferred is None:
+        return []
+    crops, metadata, names = transferred
     classes = defaultdict(list)
     for index, (crop, left, top) in enumerate(crops):
         x, y, width, height = cv2.boundingRect(crop)
@@ -37,7 +47,6 @@ def extract_instances(result, image_shape, min_area):
             bounds = (left+x, top+y, left+x+width, top+y+height)
             classes[int(class_id)].append((index, score, bounds, crop[y:y+height, x:x+width]))
 
-    names = getattr(result, "names", {}) or {}
     components = []
     for class_id, predictions in classes.items():
         class_name = names.get(class_id, names.get(str(class_id), class_id)) if isinstance(names, dict) else class_id
@@ -49,6 +58,11 @@ def extract_instances(result, image_shape, min_area):
         instance["instance_id"] = instance_id
         instances.append(instance)
     return instances
+
+
+def extract_instances(result, image_shape, min_area):
+    transferred = transfer_instance_crops(result, image_shape)
+    return build_instances_from_crops(transferred, image_shape, min_area)
 
 
 def _transfer_crops(masks, coordinates, image_shape):
