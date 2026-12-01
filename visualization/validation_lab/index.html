@@ -8,32 +8,51 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="topbar-title">
-      <h1>整板检测验证台</h1>
-      <p>选图配对 · 流程编排 · 结果复核</p>
+    <div class="topbar-left">
+      <button id="toggleSidebar" type="button" class="icon-btn" title="收起/展开左侧配置栏 (Alt+B)">☰ 侧栏</button>
+      <div class="topbar-title">
+        <h1>整板检测验证台</h1>
+        <p>选图配对 · 流程编排 · 结果复核</p>
+      </div>
     </div>
-    <span class="badge">本机正式算法</span>
+    <div class="topbar-right">
+      <span id="runStatePill" class="state-pill" data-tone="idle">空闲就绪</span>
+      <span class="badge">本机正式算法</span>
+    </div>
   </header>
 
-  <main class="layout">
-    <aside class="sidebar">
-      <section class="card">
-        <div class="board-row">
-          <label>产品型号<select id="product" disabled></select></label>
+  <main id="mainLayout" class="layout">
+    <aside id="sidebarPanel" class="sidebar">
+      <section class="card compact-card">
+        <div class="product-row">
+          <label for="product">产品型号</label>
+          <select id="product" disabled></select>
         </div>
       </section>
-      <section class="card">
+
+      <section id="fileDropZone" class="card drop-card">
         <div class="section-head">
           <h2>输入图像</h2>
           <p id="counts" class="counts"></p>
         </div>
         <div class="buttons">
-          <label class="file primary-soft">添加 2D<input id="upload2" type="file" multiple accept=".png,.jpg,.jpeg,.bmp,.tif,.tiff"></label>
-          <label class="file primary-soft">添加 3D<input id="upload3" type="file" multiple accept=".png"></label>
+          <label class="file primary-soft">＋ 添加 2D<input id="upload2" type="file" multiple accept=".png,.jpg,.jpeg,.bmp,.tif,.tiff"></label>
+          <label class="file primary-soft">＋ 添加 3D<input id="upload3" type="file" multiple accept=".png,.tif,.tiff"></label>
           <button id="demo" type="button">载入样本</button>
+          <button id="sortFiles" type="button" class="ghost" title="按板号与片号整理顺序" disabled>排序</button>
           <button id="clear" type="button" class="ghost">清空</button>
         </div>
-        <p class="hint">命名：2D 为 <code>板号_片号.png</code>，3D 为 <code>板号.png</code>，编号可在下表直接修改。</p>
+        <p class="hint drop-hint">支持直接拖入图像：<code>板号_片号.*</code> 自动归为 2D，<code>板号.png</code> 归为 3D。</p>
+
+        <div id="fileToolbar" class="file-toolbar" hidden>
+          <div class="mini-pills" role="group" aria-label="文件类型筛选">
+            <button id="ffilterAll" type="button" class="mini-pill active" data-ffilter="all">全部</button>
+            <button id="ffilter2d" type="button" class="mini-pill" data-ffilter="2d">2D</button>
+            <button id="ffilter3d" type="button" class="mini-pill" data-ffilter="3d">3D</button>
+            <button id="ffilterWarn" type="button" class="mini-pill" data-ffilter="warn">异常</button>
+          </div>
+        </div>
+
         <div class="table-wrap">
           <table>
             <thead>
@@ -41,28 +60,28 @@
             </thead>
             <tbody id="files"></tbody>
           </table>
-          <p id="empty">尚未选择文件，可一次多选导入。</p>
+          <p id="empty">尚未选择文件，可多选导入或将图片拖入此卡片。</p>
         </div>
       </section>
 
       <section class="card">
         <div class="section-head">
           <h2>流程组件</h2>
+          <span class="counts">点击或拖入画布</span>
         </div>
         <div class="palette">
-          <button id="addDetection" type="button" draggable="true">＋ 检测节点</button>
-          <button id="addPitch" type="button" draggable="true">＋ 启动 Pitch</button>
-          <button id="addDelay" type="button" draggable="true">＋ 延时触发</button>
+          <button id="addDetection" type="button" class="palette-det" draggable="true">＋ 检测节点</button>
+          <button id="addPitch" type="button" class="palette-pitch" draggable="true">＋ 启动 Pitch</button>
+          <button id="addDelay" type="button" class="palette-delay" draggable="true">＋ 延时触发</button>
         </div>
-        <p class="hint">点击或拖入右侧画布，在节点中设置类型、板号与片号。</p>
         <div class="board-row">
-          <label>板号<select id="board"><option value="">请选择板号</option></select></label>
+          <label>当前默认板号<select id="board"><option value="">请选择板号</option></select></label>
           <button id="releaseBoard" type="button" class="ghost" disabled>释放缓存</button>
         </div>
       </section>
 
       <details class="card fold batch">
-        <summary>批量 2D 验证</summary>
+        <summary>批量 2D 快速验证</summary>
         <div class="batch-fields">
           <div id="checks" role="status"></div>
           <label>提交模式
@@ -80,7 +99,7 @@
       </details>
 
       <details class="card fold">
-        <summary>配置与说明</summary>
+        <summary>配置与存储说明</summary>
         <div class="fold-body">
           <p id="config" class="hint">加载中…</p>
           <p class="hint">使用所选型号的参数与模型。结果保存至 <code>visualization/output/validation-lab</code>。</p>
@@ -92,7 +111,7 @@
       </div>
     </aside>
 
-    <article class="workspace" data-view="split">
+    <article id="workspaceRoot" class="workspace" data-view="split" data-split-dir="vertical">
       <div class="workspace-tabs" role="tablist" aria-label="工作区视图">
         <div class="tab-buttons">
           <button id="tabFlow" type="button" role="tab" aria-selected="false" data-tab="flow">流程编排</button>
@@ -100,67 +119,79 @@
           <button id="tabSplit" type="button" role="tab" aria-selected="true" data-tab="split" class="active">同屏对照</button>
         </div>
         <div class="tab-tools">
-          <button id="presetStandardFlow" type="button" class="ghost" title="一键生成标准流程：全板 2D → 启动 Pitch → 全板 Pitch 就绪 3D">⚡ 标准 2D→Pitch→3D</button>
-          <button id="scrollToTop" type="button" class="ghost" title="回到顶部">↑ 顶部</button>
+          <button id="toggleSplitDir" type="button" class="ghost sm-tool" title="在同屏对照下切换上下堆叠或左右并排布局">◫ 左右并排</button>
+          <span class="tool-sep" aria-hidden="true"></span>
+          <button id="preset2DFlow" type="button" class="ghost sm-tool" title="一键生成当前板全片 2D 检测流程">⚡ 全板 2D</button>
+          <button id="presetStandardFlow" type="button" class="ghost sm-tool" title="一键生成标准流程：全板 2D → 启动 Pitch → 全板 Pitch 就绪 3D">⚡ 标准 2D→Pitch→3D</button>
+          <button id="scrollToTop" type="button" class="ghost sm-tool" title="回到顶部">↑ 顶部</button>
         </div>
       </div>
 
-      <section class="workflow card" aria-labelledby="flowTitle">
-        <div class="workflow-header">
-          <div>
-            <h2 id="flowTitle">检测流程画布</h2>
-            <p class="hint">拖动节点调整提交顺序。请求发出后继续，检测结果在后台收集。</p>
-            <p id="workflowIssue" class="hint error" role="status" hidden></p>
+      <div id="splitContainer" class="split-container">
+        <section class="workflow card" aria-labelledby="flowTitle">
+          <div class="workflow-header">
+            <div>
+              <div class="flow-title-row">
+                <h2 id="flowTitle">检测流程画布</h2>
+                <span id="flowNodeCount" class="flow-count-pill">0 个节点</span>
+              </div>
+              <p class="hint">拖动或方向键调整顺序；请求发出后继续，结果后台收集（Ctrl+Enter 快速启动）。</p>
+              <p id="workflowIssue" class="hint error" role="status" hidden></p>
+            </div>
+            <div class="workflow-actions">
+              <button id="startWorkflow" type="button" disabled>▶ 一键启动流程</button>
+              <button id="stopWorkflow" type="button" hidden>停止流程</button>
+              <button id="clearFlow" type="button" class="ghost" disabled>清空画布</button>
+            </div>
           </div>
-          <div class="workflow-actions">
-            <button id="startWorkflow" type="button" disabled>一键启动流程</button>
-            <button id="stopWorkflow" type="button" hidden>停止流程</button>
-            <button id="clearFlow" type="button" class="ghost" disabled>清空画布</button>
-          </div>
-        </div>
 
-        <div class="workflow-library" aria-label="流程模板">
-          <div class="lib-group">
-            <input id="workflowName" type="text" aria-label="流程名称" placeholder="输入流程名称">
-            <button id="saveWorkflow" type="button" disabled>保存</button>
+          <div class="workflow-library" aria-label="流程模板">
+            <div class="lib-group">
+              <input id="workflowName" type="text" aria-label="流程名称" placeholder="输入流程模板名称">
+              <button id="saveWorkflow" type="button" disabled>保存</button>
+            </div>
+            <div class="lib-group">
+              <select id="savedWorkflow" aria-label="已保存的流程"><option value="">选择已保存流程</option></select>
+              <button id="loadWorkflow" type="button" disabled>载入</button>
+              <button id="deleteWorkflow" type="button" class="ghost" title="删除选中的本地模板" disabled>删除</button>
+            </div>
+            <div class="lib-group lib-files">
+              <button id="saveWorkflowFile" type="button" disabled>导出 JSON</button>
+              <button id="openWorkflowFile" type="button" disabled>导入 JSON</button>
+              <input id="workflowFileInput" type="file" accept=".json,application/json" hidden>
+            </div>
           </div>
-          <div class="lib-group">
-            <select id="savedWorkflow" aria-label="已保存的流程"><option value="">选择已保存流程</option></select>
-            <button id="loadWorkflow" type="button" disabled>载入</button>
-          </div>
-          <div class="lib-group lib-files">
-            <button id="saveWorkflowFile" type="button" disabled>导出 JSON</button>
-            <button id="openWorkflowFile" type="button" disabled>导入 JSON</button>
-            <input id="workflowFileInput" type="file" accept=".json,application/json" hidden>
-          </div>
-        </div>
 
-        <div id="flowCanvas" class="workflow-canvas">
-          <p id="flowEmpty">点击左侧「＋ 检测节点」或拖入此处开始编排</p>
-          <ol id="flowNodes" aria-label="检测节点顺序"></ol>
-        </div>
-      </section>
-
-      <section class="report-panel card">
-        <div class="report-head">
-          <div>
-            <h2>检测结果与复核</h2>
-            <p id="summary">完成检测后可切换板片、缩放图像并定位各项结果。</p>
+          <div id="flowCanvas" class="workflow-canvas">
+            <p id="flowEmpty">点击左侧组件、上方「⚡ 预设」或拖入此处开始编排</p>
+            <ol id="flowNodes" aria-label="检测节点顺序"></ol>
           </div>
-          <select id="history" aria-label="历史验证记录"><option value="">历史验证记录</option></select>
-        </div>
-        <div class="links" id="links" hidden>
-          <a id="reportLink" target="_blank" rel="noopener">新窗口打开报告</a>
-          <a id="jsonLink" download="result.json">结果 JSON</a>
-          <a id="csvLink" download="timings.csv">耗时 CSV</a>
-          <a id="logLink" target="_blank" rel="noopener">服务日志</a>
-        </div>
-        <div id="resultEmpty">
-          <strong>等待开始检测</strong>
-          <p>导入图像并配置流程节点，或直接点击左侧「载入样本」快速体验。</p>
-        </div>
-        <iframe id="report" title="检测结果交互报告" hidden></iframe>
-      </section>
+        </section>
+
+        <section id="reportSection" class="report-panel card">
+          <div class="report-head">
+            <div class="report-title-wrap">
+              <h2>检测结果与复核</h2>
+              <p id="summary">完成检测后可切换板片、缩放图像并定位各项结果。</p>
+            </div>
+            <div class="report-controls">
+              <select id="history" aria-label="历史验证记录"><option value="">历史验证记录</option></select>
+              <button id="fullscreenReport" type="button" class="ghost sm-tool" title="全屏展开/还原复核面板 (Esc 退出)">⛶ 全屏</button>
+            </div>
+          </div>
+          <div class="links" id="links" hidden>
+            <a id="reportLink" target="_blank" rel="noopener">↗ 新窗口打开报告</a>
+            <a id="jsonLink" download="result.json">⬇ 结果 JSON</a>
+            <a id="csvLink" download="timings.csv">⬇ 耗时 CSV</a>
+            <a id="logLink" target="_blank" rel="noopener">📄 服务日志</a>
+          </div>
+          <div id="resultEmpty">
+            <strong>等待开始检测</strong>
+            <p>导入图像并配置流程节点，或直接点击左侧「载入样本」快速体验。</p>
+          </div>
+          <iframe id="report" title="检测结果交互报告" hidden></iframe>
+        </section>
+      </div>
     </article>
   </main>
 
