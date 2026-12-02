@@ -16,8 +16,13 @@ class Cpu2DProcesses(RegistrationProcesses):
             boundary = prepared.get("silver_boundary")
             if boundary is None:
                 raise RuntimeError("2D boundary preparation must finish before CPU process dispatch")
+            instances = (
+                prepared["_cpu_2d_instances"]
+                if "_cpu_2d_instances" in prepared
+                else prepared["joint_entry"]["instances"]
+            )
             arrays, records = share_instances(
-                prepared["joint_entry"]["instances"], inputs,
+                instances, inputs,
                 cache_prefix=("instance_mask", metadata["piece_id"]))
             return dict(arrays=arrays, instances=records,
                 shape=list(prepared["crop"].shape[:2]), settings=settings,

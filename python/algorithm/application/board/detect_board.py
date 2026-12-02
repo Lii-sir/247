@@ -437,7 +437,7 @@ class DetectBoard(JointGeometry):
             if prepared is not None:
                 self.release_prepared_2d(prepared)
 
-    def prepare_2d_piece(self, req: Dict[str, Any]) -> Dict[str, Any]:
+    def prepare_2d_piece(self, req: Dict[str, Any], *, defer_registration_masks: bool = False) -> Dict[str, Any]:
         """CPU-only read/decode, circle ROI and registration-mask preparation."""
         start = time.perf_counter()
         board_id = self._stream_board_id(req)
@@ -453,14 +453,23 @@ class DetectBoard(JointGeometry):
         read_decode_ms = self.elapsed_ms(read_start)
         circle_start = time.perf_counter()
         try:
-            crop, crop_box, circle, roi_boxes = timed_call("roi_prepare_ms", self._stream_crop, image)
-            crop = timed_call("roi_copy_ms", crop.copy)
-            circle_crop_ms = self.elapsed_ms(circle_start)
-            registration_mask = gray_image = affine_source_mask = None
+            gray_image = None
             if self.height_order != ():
                 gray_image = timed_call("cache_gray_image_ms", cv2.cvtColor, image, cv2.COLOR_BGR2GRAY)
-                registration_mask = timed_call("platform_mask_2d_ms", platform_mask_2d,
-                    image, self.registration_config, gray_image=gray_image)
+            if gray_image is not None and "_stream_crop" not in self.__dict__:
+                crop, crop_box, circle, roi_boxes = timed_call(
+                    "roi_prepare_ms", self._stream_crop, image, gray_image=gray_image
+                )
+            else:
+                crop, crop_box, circle, roi_boxes = timed_call("roi_prepare_ms", self._stream_crop, image)
+            crop = timed_call("roi_copy_ms", crop.copy)
+            circle_crop_ms = self.elapsed_ms(circle_start)
+            registration_mask = affine_source_mask = None
+            if self.height_order != () and not defer_registration_masks:
+                registration_mask = timed_call(
+                    "platform_mask_2d_ms", platform_mask_2d,
+                    image, self.registration_config, gray_image=gray_image,
+                )
                 affine_source_mask = timed_call(
                     "affine_source_mask_2d_ms", prepare_affine_source_mask,
                     gray_image, self.dynamic_affine_config,
@@ -475,7 +484,8 @@ class DetectBoard(JointGeometry):
                     roi_boxes=roi_boxes, registration_mask=registration_mask, gray_image=gray_image,
                     affine_source_mask=affine_source_mask,
                     read_decode_ms=read_decode_ms, circle_crop_ms=circle_crop_ms, image_owner=owner,
-                    threshold=req.get("threshold"), gray_lock=threading.Lock())
+                    threshold=req.get("threshold"), gray_lock=threading.Lock(),
+                    reg_mask_lock=threading.Lock())
 
     @staticmethod
     def release_prepared_2d(prepared):
@@ -567,16 +577,39 @@ class DetectBoard(JointGeometry):
                      gpu_worker_count=self.gpu_worker_count)
             prepared["inference_ms"] = inference_ms
 
-    def _complete_2d_inference(self, prepared: Dict[str, Any]) -> None:
-        """Finish CPU mask CCL and decoupled EfficientAD inspection."""
-        crop = prepared["crop"]
-        image, crop_box = prepared["image"], prepared["crop_box"]
+    def prepare_registration_masks(self, prepared: Dict[str, Any]) -> None:
+        """Build 3D coarse/affine source masks off the 2D critical path."""
+        if self.height_order == () or prepared.get("registration_mask") is not None:
+            return
+        lock = prepared.get("reg_mask_lock")
+        with (lock if lock is not None else nullcontext()):
+            if prepared.get("registration_mask") is not None:
+                return
+            gray = self._prepared_gray_image(prepared)
+            prepared["registration_mask"] = timed_call(
+                "platform_mask_2d_ms", platform_mask_2d,
+                prepared["image"], self.registration_config, gray_image=gray,
+            )
+            prepared["affine_source_mask"] = timed_call(
+                "affine_source_mask_2d_ms", prepare_affine_source_mask,
+                gray, self.dynamic_affine_config,
+            )
+
+    def extract_2d_instances(self, prepared: Dict[str, Any]) -> None:
+        """Run CPU connected components and snapshot immutable dicts for parallel silver checks."""
         if "instances" not in prepared:
             transferred = prepared.pop("_transferred_crops", None)
             prepared["instances"] = timed_call(
                 "mask_extract_to_cpu_ms", build_instances_from_crops,
-                transferred, crop.shape[:2], self.min_component_area,
+                transferred, prepared["crop"].shape[:2], self.min_component_area,
             )
+        prepared["_cpu_2d_instances"] = [dict(item) for item in prepared["instances"]]
+
+    def _complete_2d_inference(self, prepared: Dict[str, Any]) -> None:
+        """Finish CPU mask CCL and decoupled EfficientAD inspection."""
+        image, crop_box = prepared["image"], prepared["crop_box"]
+        if "instances" not in prepared:
+            self.extract_2d_instances(prepared)
         instances = prepared["instances"]
         if "chip_anomaly_diagnostics" not in prepared and (
             self.defect_order is None
@@ -597,6 +630,7 @@ class DetectBoard(JointGeometry):
                         "efficientad_total_ms", inspector.inspect,
                         image, instances, crop_box, threshold=prepared.get("threshold"),
                     )
+        prepared["_inference_completed"] = True
 
     def infer_2d_piece(self, prepared: Dict[str, Any]) -> None:
         """Run one piece end-to-end for direct or ordered-check callers."""
@@ -634,7 +668,7 @@ class DetectBoard(JointGeometry):
 
     def prepare_joint_piece(self, prepared: Dict[str, Any]) -> Dict[str, Any]:
         """Build immutable joint inputs after inference, before heavy diagnostics."""
-        if "instances" not in prepared:
+        if not prepared.get("_inference_completed") and ("instances" not in prepared or "_transferred_crops" in prepared or "chip_anomaly_diagnostics" not in prepared):
             self._complete_2d_inference(prepared)
         crop_box, instances = prepared["crop_box"], prepared["instances"]
         selection = self.defect_order if getattr(self, "height_order", None) is not None else None
@@ -694,7 +728,8 @@ class DetectBoard(JointGeometry):
             entry["skip_3d_reason"] = "2d_ng"
         elif height_order == ():
             entry["skip_3d_reason"] = "no_3d_checks"
-        else:
+        elif not prepared.get("_async_reg_masks"):
+            self.prepare_registration_masks(prepared)
             entry["registration_mask"] = prepared["registration_mask"]
             affine_mask = prepared.get("affine_source_mask")
             if affine_mask is None:
@@ -795,8 +830,31 @@ class DetectBoard(JointGeometry):
                 entry["first_ng_check"] = first_ng
         entry.update(silver_overflow_2d=diagnostics["silver_overflow"],
                      silver_continuity_2d=diagnostics["disconnection"])
+        if (prepared.get("_async_reg_masks") and "skip_3d_reason" not in entry
+                and "registration_mask" not in entry and getattr(self, "height_order", None) != ()):
+            self.prepare_registration_masks(prepared)
+            entry["registration_mask"] = prepared["registration_mask"]
+            affine_mask = prepared.get("affine_source_mask")
+            if affine_mask is None:
+                gray = self._prepared_gray_image(prepared)
+                affine_mask = prepare_affine_source_mask(gray, self.dynamic_affine_config)
+            if affine_mask is not None:
+                entry["affine_source_mask"] = affine_mask
+            else:
+                entry["gray_image"] = self._prepared_gray_image(prepared)
         public_instances = (computed["public_instances"] if computed is not None else
                             timed_call("public_2d_geometry_ms", self._public_2d_instances, instances, crop_box))
+        if computed is not None and prepared.get("_parallel_cpu_2d"):
+            by_id = {int(item.get("instance_id", 0)): item for item in instances}
+            for pub in public_instances:
+                src = by_id.get(int(pub.get("instance_id", 0)))
+                if src is not None:
+                    pub["rectangle"] = src.get("rectangle")
+                    pub["rectangle_ratio"] = float(src.get("rectangle_ratio", 0.0))
+                    pub["bending_2d"] = src.get("bending_2d")
+                    pub["chip_rotation_2d"] = src.get("chip_alignment")
+                    pub["chip_anomaly_2d"] = src.get("chip_anomaly_2d")
+                    pub["is_ok"] = bool(src.get("is_ok", True))
         total_ms = self.elapsed_ms(start)
         checks = [bool(item.get("is_ok")) for item in instances]
         checks.extend(bool(item.get("is_ok")) for item in wire_roi_checks)
@@ -1112,17 +1170,19 @@ class DetectBoard(JointGeometry):
             "radius_tolerance_pixels": tolerance,
         }
 
-    def _stream_crop(self, image: np.ndarray):
+    def _stream_crop(self, image: np.ndarray, *, gray_image: np.ndarray | None = None):
         """Crop one streaming image using its runtime circle when configured."""
         if self.circle_crop_config is None:
             crop = self._fixed_crop(image)
             return crop, tuple(self.crop_roi), None, [tuple(item) for item in self.wire_rois]
         config = self.circle_crop_config
+        find_kwargs = {"gray_image": gray_image} if gray_image is not None else {}
         circle = timed_call("circle_find_ms", _circle_roi.find_circle,
             image,
             fixed_radius=config["circle_radius"],
             radius_tolerance=config["radius_tolerance_pixels"] / config["circle_radius"],
             search_roi=config["circle_search_roi"],
+            **find_kwargs,
         )
         crop, box = timed_call("circle_detection_crop_ms", _circle_roi.crop_from_config,
             image, circle, {"roi_offsets": config["detection_roi_offsets"]}

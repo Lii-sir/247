@@ -142,38 +142,69 @@ def measure_wire_bending(mask: np.ndarray, roi_boxes, min_ratio: float = 0.75,
 
     # Rasterize only this instance in its ROI. Do not clip the ROI itself to
     # the local mask bounds: doing so would invent boundary intersections.
-    roi_mask = np.zeros((y2-y1, x2-x1), np.uint8)
+    roi_h, roi_w = y2 - y1, x2 - x1
     left, top = max(x1, mx), max(y1, my)
     right, bottom = min(x2, mx + width), min(y2, my + height)
-    roi_mask[top-y1:bottom-y1, left-x1:right-x1] = binary[
-        top-my:bottom-my, left-mx:right-mx]
-    h, w = roi_mask.shape
+    sub = binary[top - my:bottom - my, left - mx:right - mx]
+    ox_sub, oy_sub = left - x1, top - y1
+    sub_h, sub_w = bottom - top, right - left
     # Clockwise perimeter, with each corner appearing exactly once.
-    perimeter = np.array(
-        [(x, 0) for x in range(w)] +
-        [(w-1, y) for y in range(1, h)] +
-        [(x, h-1) for x in range(w-2, -1, -1)] +
-        [(0, y) for y in range(h-2, 0, -1)], dtype=np.int32)
-    contact = roi_mask[perimeter[:, 1], perimeter[:, 0]] > 0
+    top_edge = np.zeros(roi_w, dtype=np.uint8)
+    if oy_sub == 0:
+        top_edge[ox_sub:ox_sub + sub_w] = sub[0, :]
+    right_edge = np.zeros(roi_h - 1, dtype=np.uint8)
+    if ox_sub + sub_w == roi_w:
+        r0 = max(1, oy_sub)
+        r1 = oy_sub + sub_h
+        if r0 < r1:
+            right_edge[r0 - 1:r1 - 1] = sub[r0 - oy_sub:r1 - oy_sub, -1]
+    bottom_edge = np.zeros(roi_w - 1, dtype=np.uint8)
+    if oy_sub + sub_h == roi_h:
+        c0 = ox_sub
+        c1 = min(roi_w - 1, ox_sub + sub_w)
+        if c0 < c1:
+            bottom_edge[(roi_w - 2) - (c1 - 1):(roi_w - 2) - c0 + 1] = sub[-1, c1 - 1 - ox_sub:None if c0 == ox_sub else c0 - 1 - ox_sub:-1]
+    left_edge = np.zeros(roi_h - 2, dtype=np.uint8)
+    if ox_sub == 0 and roi_h > 2:
+        r0 = max(1, oy_sub)
+        r1 = min(roi_h - 1, oy_sub + sub_h)
+        if r0 < r1:
+            left_edge[(roi_h - 2) - (r1 - 1):(roi_h - 2) - r0 + 1] = sub[r1 - 1 - oy_sub:None if r0 == oy_sub else r0 - 1 - oy_sub:-1, 0]
+    contact = np.concatenate((top_edge, right_edge, bottom_edge, left_edge)) > 0
     starts = np.flatnonzero(contact & ~np.roll(contact, 1))
     if len(starts) != 2:
         result["status"] = ("ambiguous_intersections" if len(starts) > 2 or np.all(contact)
                             else "insufficient_intersections")
         return result
+
+    def _perimeter_xy(idx: int) -> tuple[int, int]:
+        if idx < roi_w:
+            return idx, 0
+        idx -= roi_w
+        if idx < roi_h - 1:
+            return roi_w - 1, idx + 1
+        idx -= roi_h - 1
+        if idx < roi_w - 1:
+            return roi_w - 2 - idx, roi_h - 1
+        idx -= roi_w - 1
+        return 0, roi_h - 2 - idx
+
+    perim_len = contact.size
     endpoints = []
     for start in starts:
         end = int(start)
-        while contact[(end + 1) % len(contact)]:
-            end = (end + 1) % len(contact)
-        endpoints.extend((perimeter[start], perimeter[end]))
+        while contact[(end + 1) % perim_len]:
+            end = (end + 1) % perim_len
+        endpoints.extend((_perimeter_xy(int(start)), _perimeter_xy(end)))
     points = np.asarray(endpoints, np.int32)
     hull = cv2.convexHull(points).reshape(-1, 2)
     if len(hull) != 4 or cv2.contourArea(hull) <= 0:
         result["status"] = "degenerate_shape"
         return result
-    polygon = np.zeros_like(roi_mask)
-    cv2.fillPoly(polygon, [hull], 1)
-    covered = int(np.count_nonzero(roi_mask & polygon))
+    local_hull = hull - np.array([ox_sub, oy_sub], dtype=np.int32)
+    polygon = np.zeros((sub_h, sub_w), dtype=np.uint8)
+    cv2.fillPoly(polygon, [local_hull], 1)
+    covered = int(np.count_nonzero(sub & polygon))
     ratio = covered / overlaps[selected]
     is_ok = bool(ratio >= min_ratio)
     ox, oy = map(int, output_offset)

@@ -283,6 +283,23 @@ class BoardPipeline:
             remaining = 1
             errors = []
             branch_timings = {}
+            decoupled_2d = (
+                not ordered_checks
+                and hasattr(type(self.detector), "infer_2d_yolo")
+                and hasattr(type(self.detector), "extract_2d_instances")
+                and "infer_2d_piece" not in self.detector.__dict__
+                and "prepare_joint_piece" not in self.detector.__dict__
+            )
+            if decoupled_2d:
+                value["_async_reg_masks"] = True
+                value["_parallel_cpu_2d"] = True
+            silver_ready = False
+            instances_ready = False
+            cpu_2d_started = False
+
+            def is_current():
+                with self._lock:
+                    return self._current(state)
 
             def branch_finished():
                 nonlocal remaining
@@ -325,11 +342,8 @@ class BoardPipeline:
                         self.detector.release_prepared_2d(value)
                         failed(exc)
 
-                def is_current():
-                    with self._lock:
-                        return self._current(state)
                 try:
-                    if ordered_checks:
+                    if ordered_checks or cpu_2d_started:
                         finalize()
                         return
                     value_post_started[0] = time.perf_counter()
@@ -340,17 +354,69 @@ class BoardPipeline:
                     self.detector.release_prepared_2d(value)
                     failed(exc)
 
+            def launch_parallel_cpu_2d():
+                nonlocal remaining, cpu_2d_started
+                with branch_lock:
+                    if cpu_2d_started or errors:
+                        return
+                    cpu_2d_started = True
+                    remaining += 1
+                    timings = branch_timings["cpu_2d"] = {}
+                    silver_ms = branch_timings.get("silver_prepare", {}).get("silver_prepare_phase_ms")
+                    if silver_ms is not None:
+                        timings["silver_prepare_phase_ms"] = silver_ms
+                try:
+                    value_post_started[0] = time.perf_counter()
+                    job = self.detector.submit_2d_postprocess(
+                        self.postprocess_pool, mask_inputs, value, timings,
+                        dict(board_id=board_id, piece_id=piece_id, request_id=req.get("request_id")),
+                        is_current,
+                    )
+                    tracked = self._track_joint_job(job)
+                except Exception as exc:
+                    tracked = Future()
+                    tracked.set_exception(exc)
+
+                def cpu_2d_done(result):
+                    try:
+                        data = result.result()
+                        if data is not None:
+                            value["cpu_2d_result"] = data
+                    except Exception as exc:
+                        with branch_lock:
+                            errors.append(exc)
+                    finally:
+                        branch_finished()
+
+                tracked.add_done_callback(cpu_2d_done)
+
             def completed_branch(phase, result):
+                nonlocal silver_ready, instances_ready
+                start_cpu_2d = False
                 try:
                     data = result.result()
                     if phase == "gpu" and not ordered_checks:
+                        if decoupled_2d:
+                            launch("extract_instances", self.postprocess_pool, self.detector.extract_2d_instances)
+                        else:
+                            launch("geometry", self.postprocess_pool, self.detector.prepare_joint_piece)
+                    elif phase == "extract_instances":
                         launch("geometry", self.postprocess_pool, self.detector.prepare_joint_piece)
+                        with branch_lock:
+                            instances_ready = True
+                            start_cpu_2d = silver_ready and not cpu_2d_started
                     elif phase == "silver_prepare":
                         value["silver_boundary"] = data
+                        if decoupled_2d:
+                            with branch_lock:
+                                silver_ready = True
+                                start_cpu_2d = instances_ready and not cpu_2d_started
                 except Exception as exc:
                     with branch_lock:
                         errors.append(exc)
                 finally:
+                    if start_cpu_2d:
+                        launch_parallel_cpu_2d()
                     branch_finished()
 
             def launch(phase, pool, function):
@@ -368,19 +434,29 @@ class BoardPipeline:
 
             if not ordered_checks:
                 launch("silver_prepare", self.silver_pool, self.detector.prepare_silver_boundary)
+                if decoupled_2d and getattr(self.detector, "height_order", None) != ():
+                    launch("reg_mask_prepare", self.silver_pool, self.detector.prepare_registration_masks)
             gpu_step = (
                 self.detector.infer_2d_yolo
-                if not ordered_checks
-                and hasattr(type(self.detector), "infer_2d_yolo")
-                and "infer_2d_piece" not in self.detector.__dict__
+                if decoupled_2d
                 else self.detector.infer_2d_piece
             )
             launch("gpu", self.gpu_pool, gpu_step)
             branch_finished()
 
         try:
+            defer_reg = (
+                not ordered_checks
+                and hasattr(type(self.detector), "prepare_registration_masks")
+                and "prepare_2d_piece" not in self.detector.__dict__
+            )
+            prepare_fn = (
+                (lambda request: self.detector.prepare_2d_piece(request, defer_registration_masks=True))
+                if defer_reg
+                else self.detector.prepare_2d_piece
+            )
             self._submit_timed(self.cpu_pool, "cpu_prepare", detail_timings, board_id, piece_id,
-                               req.get("request_id"), self.detector.prepare_2d_piece, req).add_done_callback(prepared)
+                               req.get("request_id"), prepare_fn, req).add_done_callback(prepared)
         except Exception as exc:
             # Executor submission itself can fail before any worker callback
             # exists. Complete the request and release its admitted piece too.

@@ -8,7 +8,8 @@ import numpy as np
 # 寻找基板右侧圆孔作为基准定位
 def find_circle(image: np.ndarray, fixed_radius: int | None = None,
                 radius_tolerance: float = 0.03,
-                search_roi: tuple[int, int, int, int] | None = None) -> tuple[int, int, int]:
+                search_roi: tuple[int, int, int, int] | None = None,
+                *, gray_image: np.ndarray | None = None) -> tuple[int, int, int]:
     """Find the circular anchor inside the calibrated search ROI."""
     height, width = image.shape[:2]
     if search_roi is None:
@@ -18,12 +19,14 @@ def find_circle(image: np.ndarray, fixed_radius: int | None = None,
         raise ValueError(
             f"圆搜索区域超出图像范围: {search_roi}, image_shape={image.shape[:2]}"
         )
-    search_image = image[search_y:search_y2, search_x:search_x2]
-    search_height, search_width = search_image.shape[:2]
+    search_height, search_width = search_y2 - search_y, search_x2 - search_x
     expected_center = (search_width / 2, search_height / 2)
     center_scales = (search_width / 2, search_height / 2)
 
-    gray = cv2.cvtColor(search_image, cv2.COLOR_BGR2GRAY)
+    if gray_image is not None and gray_image.shape == (height, width) and gray_image.dtype == np.uint8:
+        gray = gray_image[search_y:search_y2, search_x:search_x2]
+    else:
+        gray = cv2.cvtColor(image[search_y:search_y2, search_x:search_x2], cv2.COLOR_BGR2GRAY)
     search = cv2.GaussianBlur(gray, (9, 9), 2)
     candidates = []
     if fixed_radius:
