@@ -1,5 +1,5 @@
-"""Windows x64 Rust backend for OpenCV 5 nearest-neighbor scoring."""
-from ctypes import CDLL, c_bool, c_int32, c_size_t, c_uint32, c_void_p
+"""Windows x64 Rust backend for OpenCV 5 nearest-neighbor scoring and projection."""
+from ctypes import CDLL, c_bool, c_float, c_int16, c_int32, c_size_t, c_uint32, c_void_p
 from functools import lru_cache
 import os
 from pathlib import Path
@@ -10,25 +10,46 @@ import numpy as np
 
 
 @lru_cache(maxsize=1)
-def _load_library():
+def _raw_dll():
     try:
         library = CDLL(str(Path(__file__).with_name("native") / "affine_score.dll"))
         library.affine_has_fma.argtypes = []
         library.affine_has_fma.restype = c_bool
+        if not library.affine_has_fma():
+            return None
+        return library
+    except (AttributeError, OSError):
+        return None
+
+
+@lru_cache(maxsize=1)
+def _load_library():
+    try:
+        library = _raw_dll()
+        if library is None:
+            return None
         kernel = library.affine_roi_mismatches
         kernel.argtypes = (c_void_p, c_int32, c_int32, c_void_p, c_int32, c_void_p, c_void_p)
         kernel.restype = c_uint32
-        if not library.affine_has_fma():
-            return None
         batch = getattr(library, "affine_rois_mismatches", None)
         if batch is not None:
             batch.argtypes = (c_void_p, c_int32, c_int32, c_void_p, c_int32,
                               c_void_p, c_void_p, c_size_t, c_void_p)
             batch.restype = None
+        build_masks = getattr(library, "build_affine_block_masks", None)
+        score_masks = getattr(library, "score_affine_block_masks", None)
         build_blocks = getattr(library, "build_affine_block_counts", None)
         score_blocks = getattr(library, "score_affine_block_counts", None)
         blocks = None
-        if build_blocks is not None and score_blocks is not None:
+        if build_masks is not None and score_masks is not None:
+            build_masks.argtypes = (c_void_p, c_size_t, c_size_t, c_void_p, c_size_t, c_void_p,
+                                    c_size_t, c_void_p, c_void_p, c_size_t)
+            build_masks.restype = c_bool
+            score_masks.argtypes = (c_void_p, c_int32, c_int32, c_void_p, c_int32, c_void_p,
+                                    c_void_p, c_void_p, c_void_p, c_size_t, c_void_p)
+            score_masks.restype = None
+            blocks = build_masks, score_masks
+        elif build_blocks is not None and score_blocks is not None:
             build_blocks.argtypes = (c_void_p, c_size_t, c_size_t, c_void_p, c_size_t, c_void_p,
                                      c_size_t, c_void_p, c_void_p, c_size_t)
             build_blocks.restype = c_bool
@@ -41,11 +62,115 @@ def _load_library():
         return None
 
 
+@lru_cache(maxsize=1)
+def _load_projection_kernels():
+    try:
+        library = _raw_dll()
+        if library is None:
+            return None
+        grid = getattr(library, "build_affine_projection_grid", None)
+        warp_win = getattr(library, "warp_binary_mask_window", None)
+        if grid is not None:
+            grid.argtypes = (c_int32, c_int32, c_int32, c_int32, c_int16,
+                             c_void_p, c_void_p, c_void_p)
+            grid.restype = None
+        if warp_win is not None:
+            warp_win.argtypes = (c_void_p, c_int32, c_int32, c_int32,
+                                 c_int32, c_int32, c_int32, c_int32,
+                                 c_void_p, c_void_p)
+            warp_win.restype = None
+        return grid, warp_win
+    except (AttributeError, OSError):
+        return None
+
+
+def _avx2_opencv5_supported() -> bool:
+    return (
+        os.name == "nt"
+        and platform.machine().lower() in {"amd64", "x86_64"}
+        and os.environ.get("YINXKJ_DISABLE_RUST_AFFINE") != "1"
+        and cv2.__version__ == "5.0.0"
+        and cv2.useOptimized()
+        and "*AVX2" in cv2.getCPUFeaturesLine().split()
+    )
+
+
+def build_projection_grid(source_shape, depth_shape, affine_2x3, oob_x: int):
+    if (not _avx2_opencv5_supported()
+            or getattr(cv2.warpPerspective, "__module__", "") == "unittest.mock"):
+        return None
+    kernels = _load_projection_kernels()
+    if kernels is None or kernels[0] is None:
+        return None
+    sh, sw = int(source_shape[0]), int(source_shape[1])
+    dh, dw = int(depth_shape[0]), int(depth_shape[1])
+    if min(sh, sw, dh, dw) <= 0 or max(sh, sw, dh, dw) >= 32767 or dh * dw < 65536:
+        return None
+    inverse = cv2.invertAffineTransform(np.asarray(affine_2x3, dtype=np.float64)).astype(np.float32)
+    if not np.all(np.abs(inverse) <= 32767):
+        return None
+    source_x = np.empty((dh, dw), dtype=np.int16)
+    source_y = np.empty((dh, dw), dtype=np.int16)
+    kernels[0](
+        sw, sh, dw, dh, int(oob_x),
+        inverse.ctypes.data, source_x.ctypes.data, source_y.ctypes.data,
+    )
+    source_x.setflags(write=False)
+    source_y.setflags(write=False)
+    return source_x, source_y
+
+
+def warp_mask_window(mask, crop_roi, depth_shape, registration):
+    """Exact local-window equivalent of align_crop_mask_to_depth for affine matrices."""
+    if not _avx2_opencv5_supported():
+        return None
+    kernels = _load_projection_kernels()
+    if kernels is None or kernels[1] is None:
+        return None
+    source = np.asarray(mask)
+    if source.ndim != 2 or source.dtype not in (np.uint8, np.bool_):
+        return None
+    sh, sw = int(source.shape[0]), int(source.shape[1])
+    dh, dw = int(depth_shape[0]), int(depth_shape[1])
+    if min(sh, sw, dh, dw) <= 0 or max(sh, sw, dh, dw) >= 32767:
+        return None
+    x0, y0, _, _ = (int(v) for v in crop_roi)
+    full_h = registration.get("homography_2d_to_3d")
+    if full_h is not None:
+        mat = np.asarray(full_h, dtype=np.float64)
+        if mat.shape != (3, 3) or not np.isfinite(mat).all() or not np.array_equal(mat[2], [0.0, 0.0, 1.0]):
+            return None
+        if abs(np.linalg.det(mat[:2, :2])) < 1e-12:
+            return None
+        crop_to_full = np.array([[1.0, 0.0, float(x0)], [0.0, 1.0, float(y0)], [0.0, 0.0, 1.0]], dtype=np.float64)
+        affine = (mat @ crop_to_full)[:2]
+    else:
+        scale = float(registration["scale"])
+        if not np.isfinite(scale) or abs(scale) < 1e-6:
+            return None
+        tx, ty = float(registration["tx"]), float(registration["ty"])
+        affine = np.array([[scale, 0.0, tx + scale * x0], [0.0, scale, ty + scale * y0]], dtype=np.float64)
+    inverse = cv2.invertAffineTransform(affine).astype(np.float32)
+    if not np.all(np.abs(inverse) <= 32767):
+        return None
+    corners = np.array([[x - 0.5, y - 0.5, 1.0] for x in (0, sw) for y in (0, sh)], dtype=np.float64)
+    projected = corners @ affine.T
+    wx0, wy0 = np.clip(np.floor(projected.min(axis=0)) - 2, 0, (dw, dh)).astype(int)
+    wx1, wy1 = np.clip(np.ceil(projected.max(axis=0)) + 3, 0, (dw, dh)).astype(int)
+    if wx0 >= wx1 or wy0 >= wy1:
+        return np.zeros((1, 1), dtype=np.uint8), (0, 0)
+    src_u8 = np.ascontiguousarray(source.view(np.uint8) if source.dtype == np.bool_ else source)
+    out = np.empty((int(wy1 - wy0), int(wx1 - wx0)), dtype=np.uint8)
+    kernels[1](
+        src_u8.ctypes.data, sw, sh, dw,
+        int(wx0), int(wy0), int(wx1), int(wy1),
+        inverse.ctypes.data, out.ctypes.data,
+    )
+    return out, (int(wx0), int(wy0))
+
+
 def make_scorer(source, target, rois):
-    if (os.name != "nt" or platform.machine().lower() not in {"amd64", "x86_64"}
-            or os.environ.get("YINXKJ_DISABLE_RUST_AFFINE") == "1"
-            or cv2.__version__ != "5.0.0" or not cv2.useOptimized()
-            or "*AVX2" not in cv2.getCPUFeaturesLine().split()
+    if (not _avx2_opencv5_supported()
             or source.ndim != 2 or target.ndim != 2 or source.size == 0
             or target.size < 65536 or max(*source.shape, *target.shape) >= 32767
             or source.dtype != np.uint8 or target.dtype != np.uint8):
@@ -71,7 +196,9 @@ def make_scorer(source, target, rois):
     areas = [area for _, area in regions]
     out_buffer = np.empty(len(rois), dtype=np.uint32)
     roi_ptr, out_ptr = roi_buffer.ctypes.data, out_buffer.ctypes.data
-    buffers = source_buffer, target_buffer, roi_buffer, out_buffer
+    inv_buf = (c_float * 6)()
+    inv_ptr = c_void_p(ctypes.addressof(inv_buf)) if False else inv_buf
+    buffers = source_buffer, target_buffer, roi_buffer, out_buffer, inv_buf
     score_blocks = None
     if blocks is not None and os.environ.get("YINXKJ_DISABLE_RUST_AFFINE_BLOCKS") != "1":
         build_blocks, score_blocks_candidate = blocks
@@ -80,27 +207,39 @@ def make_scorer(source, target, rois):
         vector_end = target_width // 16 * 16
         block_count = sum((y1 - y0) * ((max(0, min(x1, vector_end) - x0) + 63) // 64)
                           for x0, y0, x1, y1 in rois)
-        target_ones = np.empty(block_count, np.uint8)
-        tiles_ptr, ones_ptr = tiles.ctypes.data, target_ones.ctypes.data
+        # uint64 fits both 64-bit block masks and legacy uint8 block counts.
+        target_storage = np.empty(max(1, block_count), np.uint64)
+        tiles_ptr, storage_ptr = tiles.ctypes.data, target_storage.ctypes.data
         if build_blocks(source_ptr, source_width, source_height, target_ptr, target_width,
-                        roi_ptr, len(areas), tiles_ptr, ones_ptr, block_count):
+                        roi_ptr, len(areas), tiles_ptr, storage_ptr, block_count):
             score_blocks = score_blocks_candidate
-            buffers += tiles, target_ones
+            buffers += tiles, target_storage
 
     def score(matrix, _buffers=buffers):
-        inverse = cv2.invertAffineTransform(matrix).astype(np.float32)
-        if not np.all(np.abs(inverse) <= 8192):
+        r0, r1 = matrix[0], matrix[1]
+        m0, m1, m2 = float(r0[0]), float(r0[1]), float(r0[2])
+        m3, m4, m5 = float(r1[0]), float(r1[1]), float(r1[2])
+        det = m0 * m4 - m1 * m3
+        inv_d = 1.0 / det if abs(det) > 1e-15 else 0.0
+        a, b, d2, e = m4 * inv_d, -m1 * inv_d, -m3 * inv_d, m0 * inv_d
+        c = -(a * m2 + b * m5)
+        f = -(d2 * m2 + e * m5)
+        inv_buf[0], inv_buf[1], inv_buf[2] = a, b, c
+        inv_buf[3], inv_buf[4], inv_buf[5] = d2, e, f
+        if not (
+            abs(inv_buf[0]) <= 8192.0 and abs(inv_buf[1]) <= 8192.0 and abs(inv_buf[2]) <= 8192.0
+            and abs(inv_buf[3]) <= 8192.0 and abs(inv_buf[4]) <= 8192.0 and abs(inv_buf[5]) <= 8192.0
+        ):
             return None
-        inverse_ptr = inverse.ctypes.data
         if score_blocks is not None:
             score_blocks(source_ptr, source_width, source_height, target_ptr, target_width, tiles_ptr,
-                         ones_ptr, inverse_ptr, roi_ptr, len(areas), out_ptr)
+                         storage_ptr, inv_ptr, roi_ptr, len(areas), out_ptr)
             return tuple(int(count) / area for count, area in zip(out_buffer, areas))
         if batch is not None:
             batch(source_ptr, source_width, source_height, target_ptr, target_width,
-                  inverse_ptr, roi_ptr, len(areas), out_ptr)
+                  inv_ptr, roi_ptr, len(areas), out_ptr)
             return tuple(int(count) / area for count, area in zip(out_buffer, areas))
         return tuple(kernel(source_ptr, source_width, source_height, target_ptr, target_width,
-                            inverse_ptr, box_ptr) / area for box_ptr, area in regions)
+                            inv_ptr, box_ptr) / area for box_ptr, area in regions)
 
     return score

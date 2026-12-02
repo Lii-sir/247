@@ -503,6 +503,16 @@ def height_points_to_board(piece: Dict[str, Any]) -> Dict[str, Any]:
     return result
 
 
+def _median_1d_inplace(values: np.ndarray) -> float:
+    count = values.size
+    mid = count >> 1
+    if count & 1:
+        values.partition(mid)
+        return float(values[mid])
+    values.partition((mid - 1, mid))
+    return float(0.5 * (values[mid - 1] + values[mid]))
+
+
 def _fit_plane_points(
     depth: np.ndarray,
     xs: np.ndarray,
@@ -514,38 +524,56 @@ def _fit_plane_points(
     if len(xs) < config.plane_min_valid_points:
         raise ValueError(f"{name} plane has too few valid pixels: {len(xs)}")
     stride = max(1, len(xs) // 30000)
-    xs = xs[::stride].astype(np.float64)
-    ys = ys[::stride].astype(np.float64)
-    values = depth[ys.astype(int), xs.astype(int)].astype(np.float64)
+    xs_sub = xs[::stride]
+    ys_sub = ys[::stride]
+    values = depth[np.asarray(ys_sub, dtype=np.intp), np.asarray(xs_sub, dtype=np.intp)].astype(np.float64)
+    xs = xs_sub.astype(np.float64)
+    ys = ys_sub.astype(np.float64)
+    total_points = xs.size
     keep = (
         values <= np.percentile(values, config.plane_percentile)
         if use_low_percentile
-        else np.ones(values.shape, dtype=bool)
+        else np.ones(total_points, dtype=bool)
     )
+    design_buffer = np.empty((total_points, 3), dtype=np.float64)
+    design_buffer[:, 2] = 1.0
+    residual = np.empty(total_points, dtype=np.float64)
+    kept_count = int(np.count_nonzero(keep))
+    design = design_buffer[:0]
     for _ in range(5):
-        if np.count_nonzero(keep) < config.plane_min_valid_points:
+        if kept_count < config.plane_min_valid_points:
             break
-        design = np.column_stack((xs[keep], ys[keep], np.ones(np.count_nonzero(keep))))
-        coefficients = np.linalg.lstsq(design, values[keep], rcond=None)[0]
-        residual = values - (
-            coefficients[0] * xs + coefficients[1] * ys + coefficients[2]
-        )
-        median = np.median(residual[keep])
-        mad = np.median(np.abs(residual[keep] - median))
+        design = design_buffer[:kept_count]
+        if kept_count == total_points:
+            design[:, 0] = xs
+            design[:, 1] = ys
+            kept_values = values
+        else:
+            design[:, 0] = xs[keep]
+            design[:, 1] = ys[keep]
+            kept_values = values[keep]
+        coefficients = np.linalg.lstsq(design, kept_values, rcond=None)[0]
+        np.subtract(values, coefficients[0] * xs + coefficients[1] * ys + coefficients[2], out=residual)
+        kept_residual = residual.copy() if kept_count == total_points else residual[keep]
+        median = _median_1d_inplace(kept_residual)
+        np.subtract(kept_residual, median, out=kept_residual)
+        np.abs(kept_residual, out=kept_residual)
+        mad = _median_1d_inplace(kept_residual)
         next_keep = np.abs(residual - median) <= max(50.0, 4.4478 * mad)
         if np.array_equal(next_keep, keep):
             break
         keep = next_keep
-    if np.count_nonzero(keep) < config.plane_min_valid_points:
+        kept_count = int(np.count_nonzero(keep))
+    if kept_count < config.plane_min_valid_points:
         raise ValueError(f"{name} plane fit retained too few pixels")
     plane = {
         "name": name,
         "coefficients": [float(value) for value in coefficients],
-        "valid_points": int(np.count_nonzero(keep)),
+        "valid_points": kept_count,
     }
     if name == "chip" and config.reference_mode == "roi_overlap":
         # The last design matrix contains the points that produced the returned plane.
-        cx, cy = map(float, design[:, :2].mean(axis=0))
+        cx, cy = float(design[:, 0].mean()), float(design[:, 1].mean())
         plane["fit_center_3d_local"] = {"x": cx, "y": cy}
         plane["representative_height_mm"] = (_evaluate_plane(plane, cx, cy) - config.gray_offset) * config.vertical_resolution_mm
     return plane

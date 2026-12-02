@@ -12,6 +12,8 @@ class MaskCoverage:
         dtype = np.uint8 if len(instances) <= 255 else np.uint32
         self.counts = np.zeros(shape, dtype=dtype)
         self.regions = defaultdict(list)
+        min_left, min_top = shape[1], shape[0]
+        max_right, max_bottom = 0, 0
         for instance in instances:
             mask = np.asarray(instance.get("_mask_3d_array"), dtype=np.uint8)
             if mask.shape != shape:
@@ -20,13 +22,28 @@ class MaskCoverage:
             if bounds is not None and not len(bounds):
                 continue
             left, top, right, bottom = bounds if bounds is not None else (0, 0, shape[1], shape[0])
+            if left >= right or top >= bottom:
+                continue
             region = np.s_[top:bottom, left:right]
             patch = mask[region]
             self.counts[region] += patch > 0
             self.regions[instance.get("instance_id")].append(((left, top, right, bottom), patch))
+            if left < min_left:
+                min_left = left
+            if top < min_top:
+                min_top = top
+            if right > max_right:
+                max_right = right
+            if bottom > max_bottom:
+                max_bottom = bottom
+        self._union_bounds = (
+            (min_left, min_top, max_right - min_left, max_bottom - min_top)
+            if min_left < max_right and min_top < max_bottom
+            else (0, 0, 0, 0)
+        )
 
     def platform_exclusion(self, radius):
-        return dilate_mask(self.counts, radius)
+        return dilate_mask(self.counts, radius, bounds=self._union_bounds)
 
     def chip_exclusion(self, instance_id, bounds, radius):
         """Return the exclusion inside the chip bbox, with the full dilation halo."""

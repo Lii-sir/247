@@ -5,6 +5,8 @@ from functools import lru_cache
 import cv2
 import numpy as np
 
+from algorithm.vision3d.alignment._affine_native import build_projection_grid
+
 
 @lru_cache(maxsize=4)
 def _encoded_source_grid(height: int, width: int, stride: int) -> np.ndarray:
@@ -42,6 +44,10 @@ class CropMaskProjection:
             return None
         offset_x, offset_y = crop_box[:2]
         transform = matrix @ np.array([[1., 0., offset_x], [0., 1., offset_y], [0., 0., 1.]])
+        native_grid = build_projection_grid(source_shape, depth_shape, transform[:2], stride - 1)
+        if native_grid is not None:
+            source_x, source_y = native_grid
+            return cls(source_shape, transform, source_x, source_y)
         encoded = _encoded_source_grid(height, width, stride)
         sampled = cv2.warpPerspective(encoded, transform, depth_shape[::-1], flags=cv2.INTER_NEAREST,
                                       borderMode=cv2.BORDER_CONSTANT, borderValue=-1).astype(np.int32)

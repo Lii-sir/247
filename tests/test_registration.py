@@ -293,6 +293,41 @@ class AffineScoreTests(unittest.TestCase):
         self.assertEqual((actual["tx"], actual["ty"]), (-float(mx), -float(my)))
         self.assertAlmostEqual(actual["score"], float(ref_score), places=6)
 
+    def test_native_projection_grid_and_window_warp_match_opencv_exactly(self):
+        from unittest.mock import patch
+        from algorithm.vision3d.alignment._affine_native import build_projection_grid, warp_mask_window
+        from algorithm.vision3d.alignment.mask_projection import CropMaskProjection
+
+        rng = np.random.default_rng(20261202)
+        src_shape = (320, 410)
+        depth_shape = (260, 310)
+        crop_box = (40, 30, 450, 350)
+        for _ in range(8):
+            mat = [
+                [float(rng.uniform(0.55, 0.85)), float(rng.uniform(-0.02, 0.02)), float(rng.uniform(-45.0, 25.0))],
+                [float(rng.uniform(-0.02, 0.02)), float(rng.uniform(0.55, 0.85)), float(rng.uniform(-35.0, 20.0))],
+                [0.0, 0.0, 1.0],
+            ]
+            reg_data = {"scale": mat[0][0], "tx": mat[0][2], "ty": mat[1][2], "homography_2d_to_3d": mat}
+            native_proj = CropMaskProjection.make(src_shape, crop_box, depth_shape, reg_data)
+            with patch("algorithm.vision3d.alignment.mask_projection.build_projection_grid", return_value=None):
+                cv_proj = CropMaskProjection.make(src_shape, crop_box, depth_shape, reg_data)
+            if native_proj is not None and cv_proj is not None:
+                np.testing.assert_array_equal(native_proj.source_x, cv_proj.source_x)
+                np.testing.assert_array_equal(native_proj.source_y, cv_proj.source_y)
+
+            wire_patch = (rng.random((48, 130)) > 0.65)
+            local_crop = (95, 80, 225, 128)
+            warped_win = warp_mask_window(wire_patch, local_crop, depth_shape, reg_data)
+            if warped_win is not None:
+                patch_3d, (wx0, wy0) = warped_win
+                full_expected = registration.align_crop_mask_to_depth(
+                    wire_patch.astype(np.uint8) * 255, local_crop, depth_shape, reg_data, binary_255=True
+                )
+                reconstructed = np.zeros(depth_shape, dtype=np.uint8)
+                reconstructed[wy0:wy0 + patch_3d.shape[0], wx0:wx0 + patch_3d.shape[1]] = patch_3d
+                np.testing.assert_array_equal(reconstructed, full_expected)
+
 
 if __name__ == "__main__":
     unittest.main()

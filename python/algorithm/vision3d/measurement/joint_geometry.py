@@ -13,6 +13,7 @@ from algorithm.vision3d.measurement.mask_coverage import MaskCoverage
 from algorithm.vision3d.measurement.height_references import (chip_region, platform_region, reference_chips,
                                                             resolve_references)
 from algorithm.vision3d.alignment.registration import align_crop_mask_to_depth
+from algorithm.vision3d.alignment._affine_native import warp_mask_window
 from algorithm.vision3d.alignment.mask_projection import CropMaskProjection
 from transport.depth_input import depth_coordinate_space
 from algorithm.execution.instance_tasks import InstanceTasks
@@ -373,25 +374,34 @@ class JointGeometry:
             },
         }
 
+    def _fit_single_chip_plane(self, depth, chip, coverage):
+        chip_id = chip["instance_id"]
+        mask = chip["_mask_3d_array"]
+        bounds = self._measurement_bounds(chip.get("mask_3d_local"))
+        if bounds is None:
+            bounds = cv2.boundingRect(mask)
+        if not bounds[2] or not bounds[3]:
+            return chip_id, None
+        try:
+            exclusion = timed_call("height_chip_exclusion_ms", coverage.chip_exclusion,
+                chip_id, bounds, self.height_config.semantic_exclusion_dilation_px)
+            plane = timed_call("height_fit_chip_plane_ms", self._joint_ops.fit_chip_plane,
+                depth, mask, self.height_config, exclude_mask=exclusion, bounds=bounds)
+            return chip_id, plane
+        except ValueError:
+            return chip_id, None
+
     def _fit_chip_planes(self, depth, chips, coverage):
-        planes = {}
-        for chip in chips:
-            chip_id = chip["instance_id"]
-            mask = chip["_mask_3d_array"]
-            bounds = self._measurement_bounds(chip.get("mask_3d_local"))
-            if bounds is None:
-                bounds = cv2.boundingRect(mask)
-            if not bounds[2] or not bounds[3]:
-                planes[chip_id] = None
-                continue
-            try:
-                exclusion = timed_call("height_chip_exclusion_ms", coverage.chip_exclusion,
-                    chip_id, bounds, self.height_config.semantic_exclusion_dilation_px)
-                planes[chip_id] = timed_call("height_fit_chip_plane_ms", self._joint_ops.fit_chip_plane,
-                    depth, mask, self.height_config, exclude_mask=exclusion, bounds=bounds)
-            except ValueError:
-                planes[chip_id] = None
-        return planes
+        if not chips:
+            return {}
+        if len(chips) == 1 or self._instance_tasks.workers <= 1:
+            return dict(self._fit_single_chip_plane(depth, chip, coverage) for chip in chips)
+        pairs = self._instance_tasks.map(
+            lambda chip: self._fit_single_chip_plane(depth, chip, coverage),
+            chips,
+            timing_stage="height_fit_chip_planes_work_ms",
+        )
+        return dict(pairs)
 
     @staticmethod
     def _solder_jobs(instances):
@@ -451,6 +461,7 @@ class JointGeometry:
                              references=None, projection: CropMaskProjection | None = None):
         instance, endpoint, mask_2d = job
         bounds_2d = self._solder_2d_bounds(instance, endpoint, mask_2d)
+        bounds_3d_hint = None
         if endpoint == "bond":
             mask_3d = instance["_mask_3d_array"]
         else:
@@ -465,12 +476,22 @@ class JointGeometry:
                 mask_3d = self._joint_ops.dilate_mask(
                     warped, radius, bounds=(wx0, wy0, wx1 - wx0, wy1 - wy0)
                 )
+                if wx0 < wx1 and wy0 < wy1:
+                    dx0, dy0 = max(0, wx0 - radius), max(0, wy0 - radius)
+                    dx1 = min(depth.shape[1], wx1 + radius)
+                    dy1 = min(depth.shape[0], wy1 + radius)
+                    rx, ry, rw, rh = cv2.boundingRect(mask_3d[dy0:dy1, dx0:dx1])
+                    bounds_3d_hint = (dx0 + rx, dy0 + ry, rw, rh) if rw and rh else (0, 0, 0, 0)
+                else:
+                    bounds_3d_hint = (0, 0, 0, 0)
             else:
                 mask_3d = self._joint_ops.align_crop_mask_to_depth(
                     mask_2d, crop_box, depth.shape, registration, binary_255=True)
                 # Expand after mapping: this radius is measured in depth pixels.
                 mask_3d = self._joint_ops.dilate_mask(mask_3d, radius)
         options = {} if references is None else {"references": references}
+        if bounds_3d_hint is not None and "_measure_solder" not in self.__dict__:
+            options["bounds_3d"] = bounds_3d_hint
         return timed_call("height_solder_ms", self._measure_solder,
             depth, mask_2d, mask_3d, instance, endpoint, chips, chip_planes,
             platform_plane, semantic_exclusion, crop_box, **options)
@@ -487,13 +508,17 @@ class JointGeometry:
         platform_plane: Dict[str, Any] | None,
         semantic_exclusion: np.ndarray,
         crop_box: Sequence[int],
-        *, references=None,
+        *, references=None, bounds_3d=None,
     ) -> Dict[str, Any]:
         # Solder masks may alias instance masks: erode only an independent bbox.
         mask_2d_bounds = self._solder_2d_bounds(instance, endpoint, mask_2d)
         erode_px = (self.height_config.bond_measurement_erode_px
                     if endpoint == "bond" else self.height_config.thin_solder_measurement_erode_px)
-        bounds = self._measurement_bounds(instance.get("mask_3d_local")) if endpoint == "bond" else None
+        bounds = (
+            self._measurement_bounds(instance.get("mask_3d_local"))
+            if endpoint == "bond"
+            else bounds_3d
+        )
         measurement_mask, measurement_offset = self._joint_ops.erode_measurement_mask_crop(
             mask_3d, erode_px, bounds=bounds)
         if references is None:
@@ -686,25 +711,53 @@ class JointGeometry:
             return result
         local_crop = (int(full_offset[0]), int(full_offset[1]),
                       int(full_offset[0] + cleaned.shape[1]), int(full_offset[1] + cleaned.shape[0]))
-        aligned = self._joint_ops.align_crop_mask_to_depth(cleaned.astype(np.uint8) * 255,
-                                           local_crop, depth.shape, registration, binary_255=True)
+        local_warped = (
+            warp_mask_window(cleaned, local_crop, depth.shape, registration)
+            if self._joint_ops.align_crop_mask_to_depth is align_crop_mask_to_depth
+            else None
+        )
+        if local_warped is not None:
+            aligned, aligned_offset = local_warped
+        else:
+            aligned = self._joint_ops.align_crop_mask_to_depth(
+                cleaned.astype(np.uint8) * 255,
+                local_crop, depth.shape, registration, binary_255=True,
+            )
+            aligned_offset = (0, 0)
         erode_px = (self.height_config.thin_measurement_erode_px if class_name == "thin"
                     else self.height_config.wire_measurement_erode_px)
         if erode_px:
             self._joint_ops.erode_wire_mask_in_place(aligned, erode_px)
+        cached_geom_2d = None
+        if cached is not None and self._joint_ops._mask_geometry is _mask_geometry:
+            saved_geom = wire.get("_wire_clean_geometry_2d")
+            if (isinstance(saved_geom, (tuple, list)) and len(saved_geom) == 2
+                    and tuple(saved_geom[0]) == (int(full_offset[0]), int(full_offset[1]))):
+                cached_geom_2d = saved_geom[1]
         result = dict(instance_id=int(wire.get("instance_id", 0)),
             class_name=str(wire.get("class_name", "")),
-            mask_2d=self._joint_ops._mask_geometry(cleaned, offset=full_offset, epsilon=2.0),
-            mask_3d_local=self._joint_ops._mask_geometry(aligned, offset=(0, 0), epsilon=1.0),
+            mask_2d=(cached_geom_2d if cached_geom_2d is not None
+                     else self._joint_ops._mask_geometry(cleaned, offset=full_offset, epsilon=2.0)),
+            mask_3d_local=self._joint_ops._mask_geometry(aligned, offset=aligned_offset, epsilon=1.0),
             bending_2d=bending, height_3d=None)
         if references is not None:
             box = result["mask_3d_local"]["bounding_box"]
             if box:
                 left, top, right, bottom = box
-                return result, aligned[top:bottom, left:right].copy(), (left, top)
+                ox, oy = aligned_offset
+                return result, aligned[top - oy:bottom - oy, left - ox:right - ox].copy(), (left, top)
             return result, np.zeros((1, 1), dtype=np.uint8), (0, 0)
-        result["height_3d"] = self._joint_ops.measure_mask_height(depth, aligned, platform_plane, self.height_config,
-            reference="wire_platform", max_height_mm=self.height_config.max_wire_platform_height_mm)
+        if aligned_offset != (0, 0) and self._joint_ops.measure_mask_height is not measure_mask_height:
+            full_aligned = np.zeros(depth.shape, dtype=np.uint8)
+            ox, oy = aligned_offset
+            full_aligned[oy:oy + aligned.shape[0], ox:ox + aligned.shape[1]] = aligned
+            aligned, aligned_offset = full_aligned, (0, 0)
+        height_kwargs = {} if aligned_offset == (0, 0) else {"mask_offset": aligned_offset}
+        result["height_3d"] = self._joint_ops.measure_mask_height(
+            depth, aligned, platform_plane, self.height_config,
+            reference="wire_platform", max_height_mm=self.height_config.max_wire_platform_height_mm,
+            **height_kwargs,
+        )
         return result
 
     @staticmethod

@@ -3,10 +3,10 @@ import numpy as np
 
 
 WIRE_CLEAN_FIELDS = ("_wire_clean_parameters", "_wire_clean_offset",
-                     "_wire_clean_shape", "_wire_clean_bounds")
+                     "_wire_clean_shape", "_wire_clean_bounds", "_wire_clean_geometry_2d")
 
 
-def remember_wire_cleaning(instance, source, cleaned, offset, min_area, kernel_size):
+def remember_wire_cleaning(instance, source, cleaned, offset, min_area, kernel_size, *, geometry_2d=None):
     """Cache only producer-owned wire masks; thin's 3D middle is a new input."""
     instance.pop("_wire_clean_source", None)
     instance.pop("_wire_cleaned_mask", None)
@@ -24,7 +24,8 @@ def remember_wire_cleaning(instance, source, cleaned, offset, min_area, kernel_s
     instance.update(_wire_clean_source=source, _wire_cleaned_mask=cleaned,
         _wire_clean_parameters=(min_area, kernel_size), _wire_clean_offset=tuple(offset),
         _wire_clean_shape=tuple(source.shape),
-        _wire_clean_bounds=None if bounds is None else tuple(bounds))
+        _wire_clean_bounds=None if bounds is None else tuple(bounds),
+        _wire_clean_geometry_2d=geometry_2d)
 
 
 def cached_wire_cleaning(instance, source, *, parameters=None):

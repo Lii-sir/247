@@ -3,6 +3,7 @@ use super::{mismatch8, pixel_loss, round_coordinate, round_coordinates};
 use core::arch::x86_64::*;
 
 const BLOCK_WIDTH: i32 = 64;
+const SUB_BLOCK_WIDTH: i32 = 16;
 
 #[inline]
 #[target_feature(enable = "avx2,fma")]
@@ -12,6 +13,57 @@ unsafe fn coordinate(x: i32, slope: __m128, bias: __m128) -> i32 {
 
 const TILE_X: usize = 8;
 const TILE_Y: usize = 4;
+
+#[inline]
+unsafe fn fill_source_tiles(
+    source: *const u8,
+    sw: usize,
+    sh: usize,
+    tiles: *mut u64,
+) -> bool {
+    let cols = sw.div_ceil(TILE_X);
+    let rows = sh.div_ceil(TILE_Y);
+    let stride = cols + 1;
+    for x in 0..stride {
+        tiles.add(x).write_volatile(0);
+    }
+    for y in 0..rows {
+        let row = tiles.add((y + 1) * stride);
+        let previous = tiles.add(y * stride);
+        row.write(0);
+        let top = y * TILE_Y;
+        let bottom = (top + TILE_Y).min(sh);
+        let mut accum = 0u64;
+        for x in 0..cols {
+            let left = x * TILE_X;
+            let right = (left + TILE_X).min(sw);
+            let mut ones = 0usize;
+            if right - left == 8 {
+                for sy in top..bottom {
+                    let chunk = source.add(sy * sw + left).cast::<u64>().read_unaligned();
+                    if (chunk & 0xFEFE_FEFE_FEFE_FEFE) != 0 {
+                        return false;
+                    }
+                    ones += chunk.count_ones() as usize;
+                }
+            } else {
+                for sy in top..bottom {
+                    for sx in left..right {
+                        let value = *source.add(sy * sw + sx);
+                        if value > 1 {
+                            return false;
+                        }
+                        ones += value as usize;
+                    }
+                }
+            }
+            let count = (right - left) * (bottom - top);
+            accum += (ones > 0) as u64 + (((ones == count) as u64) << 32);
+            row.add(x + 1).write(accum + *previous.add(x + 1));
+        }
+    }
+    true
+}
 
 /// # Safety
 /// Mask sizes and ROI bounds must be valid. The caller provides room for
@@ -30,36 +82,8 @@ pub unsafe extern "C" fn build_affine_block_counts(
     target_ones: *mut u8,
     block_count: usize,
 ) -> bool {
-    let cols = sw.div_ceil(TILE_X);
-    let rows = sh.div_ceil(TILE_Y);
-    let stride = cols + 1;
-    for x in 0..stride {
-        tiles.add(x).write_volatile(0);
-    }
-    for y in 0..rows {
-        let row = tiles.add((y + 1) * stride);
-        let previous = tiles.add(y * stride);
-        row.write(0);
-        let mut accum = 0u64;
-        for x in 0..cols {
-            let left = x * TILE_X;
-            let top = y * TILE_Y;
-            let right = (left + TILE_X).min(sw);
-            let bottom = (top + TILE_Y).min(sh);
-            let mut ones = 0usize;
-            for sy in top..bottom {
-                for sx in left..right {
-                    let value = *source.add(sy * sw + sx);
-                    if value > 1 {
-                        return false;
-                    }
-                    ones += value as usize;
-                }
-            }
-            let count = (right - left) * (bottom - top);
-            accum += (ones > 0) as u64 + (((ones == count) as u64) << 32);
-            row.add(x + 1).write(accum + *previous.add(x + 1));
-        }
+    if !fill_source_tiles(source, sw, sh, tiles) {
+        return false;
     }
     let mut block_index = 0;
     let vector_end = tw as i32 / 16 * 16;
@@ -83,6 +107,69 @@ pub unsafe extern "C" fn build_affine_block_counts(
                     ones += pixel;
                 }
                 target_ones.add(block_index).write(ones);
+                block_index += 1;
+                x = end;
+            }
+        }
+    }
+    block_index == block_count
+}
+
+/// # Safety
+/// Same requirements as `build_affine_block_counts`, except `target_masks`
+/// stores a 64-bit bitmask per block (bit k = target pixel at `x + k`).
+#[no_mangle]
+pub unsafe extern "C" fn build_affine_block_masks(
+    source: *const u8,
+    sw: usize,
+    sh: usize,
+    target: *const u8,
+    tw: usize,
+    rois: *const i32,
+    count: usize,
+    tiles: *mut u64,
+    target_masks: *mut u64,
+    block_count: usize,
+) -> bool {
+    if !fill_source_tiles(source, sw, sh, tiles) {
+        return false;
+    }
+    let mut block_index = 0;
+    let vector_end = tw as i32 / 16 * 16;
+    for index in 0..count {
+        let [left, top, right, bottom] = rois.add(index * 4).cast::<[i32; 4]>().read();
+        let vector_right = right.min(vector_end);
+        for y in top..bottom {
+            let row = target.add(y as usize * tw);
+            let mut x = left;
+            while x < vector_right {
+                if block_index == block_count {
+                    return false;
+                }
+                let end = (x + BLOCK_WIDTH).min(vector_right);
+                let mut mask64 = 0u64;
+                if end - x == 64 {
+                    let base = row.add(x as usize);
+                    for k in 0..8usize {
+                        let ptr = base.add(k * 8);
+                        let chunk = ptr.cast::<u64>().read_unaligned();
+                        if (chunk & 0xFEFE_FEFE_FEFE_FEFE) != 0 {
+                            return false;
+                        }
+                        let v = _mm_loadl_epi64(ptr.cast());
+                        let bits = (_mm_movemask_epi8(_mm_slli_epi16(v, 7)) as u64) & 0xFF;
+                        mask64 |= bits << (k * 8);
+                    }
+                } else {
+                    for bit in 0..(end - x) {
+                        let pixel = *row.add((x + bit) as usize);
+                        if pixel > 1 {
+                            return false;
+                        }
+                        mask64 |= (pixel as u64) << (bit as u32);
+                    }
+                }
+                target_masks.add(block_index).write(mask64);
                 block_index += 1;
                 x = end;
             }
@@ -129,6 +216,31 @@ unsafe fn classify_block(
     } else {
         None
     }
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn mismatch8_bits(
+    source: *const u8,
+    target_bits: u32,
+    sx: __m256i,
+    sy: __m256i,
+    width: __m256i,
+    height: __m256i,
+) -> u32 {
+    let low = _mm256_set1_epi32(-1);
+    let valid_x = _mm256_and_si256(_mm256_cmpgt_epi32(sx, low), _mm256_cmpgt_epi32(width, sx));
+    let valid_y = _mm256_and_si256(_mm256_cmpgt_epi32(sy, low), _mm256_cmpgt_epi32(height, sy));
+    let valid = _mm256_and_si256(valid_x, valid_y);
+    let indices = _mm256_add_epi32(_mm256_mullo_epi32(sy, width), sx);
+    let samples =
+        _mm256_mask_i32gather_epi32::<1>(_mm256_setzero_si256(), source.cast(), indices, valid);
+    let eq_one = _mm256_cmpeq_epi32(
+        _mm256_and_si256(samples, _mm256_set1_epi32(255)),
+        _mm256_set1_epi32(1),
+    );
+    let src_bits = (_mm256_movemask_ps(_mm256_castsi256_ps(eq_one)) as u32) & 0xFF;
+    (src_bits ^ target_bits).count_ones()
 }
 
 /// # Safety
@@ -180,8 +292,6 @@ pub unsafe extern "C" fn score_affine_block_counts(
                 let end = (x + BLOCK_WIDTH).min(vector_right);
                 let ones = *target_ones.add(block_index) as u32;
                 block_index += 1;
-                // Inverse coordinates on one destination row are monotone.
-                // Their endpoints bound all source pixels sampled by this block.
                 let sx0 = coordinate(x, ax, bx);
                 let sx1 = coordinate(end - 1, ax, bx);
                 let sy0 = coordinate(x, ay, by);
@@ -220,6 +330,272 @@ pub unsafe extern "C" fn score_affine_block_counts(
                 let sy = round_coordinate(_mm_set_ss(((x as f32) * d + row_y) + f));
                 total += pixel_loss(source, sw, sh, sx, sy, *row.add(x as usize));
                 x += 1;
+            }
+        }
+        output.add(index).write(total);
+    }
+}
+
+#[inline]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn score_single_row_block(
+    source: *const u8,
+    sw: i32,
+    sh: i32,
+    tiles: *const u64,
+    stride: usize,
+    mask64: u64,
+    x: i32,
+    end: i32,
+    ax: __m128,
+    ay: __m128,
+    bx: __m128,
+    by: __m128,
+    vx: __m256,
+    vy: __m256,
+    vbx: __m256,
+    vby: __m256,
+    width: __m256i,
+    height: __m256i,
+    mask255: __m256i,
+    one32: __m256i,
+    lanes: __m256,
+    step: __m256,
+) -> u32 {
+    let block_len = (end - x) as u32;
+    let sx0 = coordinate(x, ax, bx);
+    let sx1 = coordinate(end - 1, ax, bx);
+    let sy0 = coordinate(x, ay, by);
+    let sy1 = coordinate(end - 1, ay, by);
+    if let Some(value) = classify_block(tiles, sw, sh, stride, sx0, sx1, sy0, sy1) {
+        let ones = mask64.count_ones();
+        return if value == 0 { ones } else { block_len - ones };
+    }
+    let mut total = 0u32;
+    let mut sub_x = x;
+    let mut cur_sx0 = sx0;
+    let mut cur_sy0 = sy0;
+    while sub_x < end {
+        let sub_end = (sub_x + SUB_BLOCK_WIDTH).min(end);
+        let sub_len = (sub_end - sub_x) as u32;
+        let shift = (sub_x - x) as u32;
+        let sub_mask = if sub_len == 16 {
+            ((mask64 >> shift) & 0xFFFF) as u32
+        } else {
+            ((mask64 >> shift) & ((1u64 << sub_len) - 1)) as u32
+        };
+        let (sub_sx1, sub_sy1) = if sub_end == end {
+            (sx1, sy1)
+        } else {
+            (coordinate(sub_end - 1, ax, bx), coordinate(sub_end - 1, ay, by))
+        };
+        if sub_len >= 8 {
+            if let Some(value) =
+                classify_block(tiles, sw, sh, stride, cur_sx0, sub_sx1, cur_sy0, sub_sy1)
+            {
+                let ones = sub_mask.count_ones();
+                total += if value == 0 { ones } else { sub_len - ones };
+                sub_x = sub_end;
+                if sub_x < end {
+                    cur_sx0 = coordinate(sub_x, ax, bx);
+                    cur_sy0 = coordinate(sub_x, ay, by);
+                }
+                continue;
+            }
+        }
+        let mut cx = sub_x;
+        let mut cols = _mm256_add_ps(_mm256_set1_ps(cx as f32), lanes);
+        if cur_sy0 == sub_sy1
+            && (cur_sy0 as u32) < (sh as u32)
+            && (cur_sx0 as u32) < (sw as u32)
+            && (sub_sx1 as u32) < (sw as u32)
+        {
+            let src_row = source.add((cur_sy0 * sw) as usize);
+            while cx + 8 <= sub_end {
+                let sx = round_coordinates(_mm256_fmadd_ps(cols, vx, vbx));
+                let samples = _mm256_i32gather_epi32::<1>(src_row.cast(), sx);
+                let eq_one = _mm256_cmpeq_epi32(_mm256_and_si256(samples, mask255), one32);
+                let src_bits = (_mm256_movemask_ps(_mm256_castsi256_ps(eq_one)) as u32) & 0xFF;
+                let t8 = (sub_mask >> ((cx - sub_x) as u32)) & 0xFF;
+                total += (src_bits ^ t8).count_ones();
+                cols = _mm256_add_ps(cols, step);
+                cx += 8;
+            }
+            while cx < sub_end {
+                let sx = coordinate(cx, ax, bx);
+                let sv = *src_row.add(sx as usize) as u32;
+                let tv = (sub_mask >> ((cx - sub_x) as u32)) & 1;
+                total += sv ^ tv;
+                cx += 1;
+            }
+        } else {
+            while cx + 8 <= sub_end {
+                let sx = round_coordinates(_mm256_fmadd_ps(cols, vx, vbx));
+                let sy = round_coordinates(_mm256_fmadd_ps(cols, vy, vby));
+                total += mismatch8_bits(
+                    source,
+                    (sub_mask >> ((cx - sub_x) as u32)) & 0xFF,
+                    sx,
+                    sy,
+                    width,
+                    height,
+                );
+                cols = _mm256_add_ps(cols, step);
+                cx += 8;
+            }
+            while cx < sub_end {
+                let tv = ((sub_mask >> ((cx - sub_x) as u32)) & 1) as u8;
+                total += pixel_loss(
+                    source,
+                    sw,
+                    sh,
+                    coordinate(cx, ax, bx),
+                    coordinate(cx, ay, by),
+                    tv,
+                );
+                cx += 1;
+            }
+        }
+        sub_x = sub_end;
+        if sub_x < end {
+            cur_sx0 = coordinate(sub_x, ax, bx);
+            cur_sy0 = coordinate(sub_x, ay, by);
+        }
+    }
+    total
+}
+
+/// # Safety
+/// Hierarchical (64x8 2D band) -> 64 -> 16 -> 8 exact scorer using prepacked 64-bit target masks.
+#[no_mangle]
+#[target_feature(enable = "avx2,fma")]
+pub unsafe extern "C" fn score_affine_block_masks(
+    source: *const u8,
+    sw: i32,
+    sh: i32,
+    target: *const u8,
+    tw: i32,
+    tiles: *const u64,
+    target_masks: *const u64,
+    inverse: *const f32,
+    rois: *const i32,
+    count: usize,
+    output: *mut u32,
+) {
+    const BAND_ROWS: i32 = 8;
+    let [a, b, c, d, e, f] = inverse.cast::<[f32; 6]>().read();
+    let stride = (sw as usize).div_ceil(TILE_X) + 1;
+    let ax = _mm_set_ss(a);
+    let ay = _mm_set_ss(d);
+    let vx = _mm256_set1_ps(a);
+    let vy = _mm256_set1_ps(d);
+    let width = _mm256_set1_epi32(sw);
+    let height = _mm256_set1_epi32(sh);
+    let mask255 = _mm256_set1_epi32(255);
+    let one32 = _mm256_set1_epi32(1);
+    let lanes = _mm256_setr_ps(0., 1., 2., 3., 4., 5., 6., 7.);
+    let step = _mm256_set1_ps(8.);
+    let vector_end = tw / 16 * 16;
+    let mut roi_block_base = 0usize;
+    for index in 0..count {
+        let [left, top, right, bottom] = rois.add(index * 4).cast::<[i32; 4]>().read();
+        let vector_right = right.min(vector_end);
+        let blocks_per_row = if left < vector_right {
+            ((vector_right - left + BLOCK_WIDTH - 1) / BLOCK_WIDTH) as usize
+        } else {
+            0usize
+        };
+        let mut total = 0u32;
+        if blocks_per_row > 0 {
+            let mut y = top;
+            while y < bottom {
+                let band_end = (y + BAND_ROWS).min(bottom);
+                let band_h = (band_end - y) as usize;
+                let band_base = roi_block_base + ((y - top) as usize) * blocks_per_row;
+                if band_h >= 2 {
+                    let y0_bx = _mm_set_ss((y as f32) * b + c);
+                    let y0_by = _mm_set_ss((y as f32) * e + f);
+                    let y1 = band_end - 1;
+                    let y1_bx = _mm_set_ss((y1 as f32) * b + c);
+                    let y1_by = _mm_set_ss((y1 as f32) * e + f);
+                    for b_idx in 0..blocks_per_row {
+                        let bx0 = left + (b_idx as i32) * BLOCK_WIDTH;
+                        let bx1 = (bx0 + BLOCK_WIDTH).min(vector_right);
+                        let blen = (bx1 - bx0) as u32;
+                        let sx_tl = coordinate(bx0, ax, y0_bx);
+                        let sx_tr = coordinate(bx1 - 1, ax, y0_bx);
+                        let sx_bl = coordinate(bx0, ax, y1_bx);
+                        let sx_br = coordinate(bx1 - 1, ax, y1_bx);
+                        let sy_tl = coordinate(bx0, ay, y0_by);
+                        let sy_tr = coordinate(bx1 - 1, ay, y0_by);
+                        let sy_bl = coordinate(bx0, ay, y1_by);
+                        let sy_br = coordinate(bx1 - 1, ay, y1_by);
+                        let min_sx = sx_tl.min(sx_tr).min(sx_bl.min(sx_br));
+                        let max_sx = sx_tl.max(sx_tr).max(sx_bl.max(sx_br));
+                        let min_sy = sy_tl.min(sy_tr).min(sy_bl.min(sy_br));
+                        let max_sy = sy_tl.max(sy_tr).max(sy_bl.max(sy_br));
+                        if let Some(val) =
+                            classify_block(tiles, sw, sh, stride, min_sx, max_sx, min_sy, max_sy)
+                        {
+                            let mut ones = 0u32;
+                            let mut ptr = target_masks.add(band_base + b_idx);
+                            for _ in 0..band_h {
+                                ones += (*ptr).count_ones();
+                                ptr = ptr.add(blocks_per_row);
+                            }
+                            total += if val == 0 {
+                                ones
+                            } else {
+                                blen * (band_h as u32) - ones
+                            };
+                        } else {
+                            for r in 0..band_h {
+                                let ry = y + (r as i32);
+                                let r_bx = _mm_set_ss((ry as f32) * b + c);
+                                let r_by = _mm_set_ss((ry as f32) * e + f);
+                                let r_vbx = _mm256_set1_ps((ry as f32) * b + c);
+                                let r_vby = _mm256_set1_ps((ry as f32) * e + f);
+                                let mask64 = *target_masks.add(band_base + r * blocks_per_row + b_idx);
+                                total += score_single_row_block(
+                                    source, sw, sh, tiles, stride, mask64, bx0, bx1, ax, ay, r_bx,
+                                    r_by, vx, vy, r_vbx, r_vby, width, height, mask255, one32,
+                                    lanes, step,
+                                );
+                            }
+                        }
+                    }
+                } else {
+                    let r_bx = _mm_set_ss((y as f32) * b + c);
+                    let r_by = _mm_set_ss((y as f32) * e + f);
+                    let r_vbx = _mm256_set1_ps((y as f32) * b + c);
+                    let r_vby = _mm256_set1_ps((y as f32) * e + f);
+                    for b_idx in 0..blocks_per_row {
+                        let bx0 = left + (b_idx as i32) * BLOCK_WIDTH;
+                        let bx1 = (bx0 + BLOCK_WIDTH).min(vector_right);
+                        let mask64 = *target_masks.add(band_base + b_idx);
+                        total += score_single_row_block(
+                            source, sw, sh, tiles, stride, mask64, bx0, bx1, ax, ay, r_bx, r_by, vx,
+                            vy, r_vbx, r_vby, width, height, mask255, one32, lanes, step,
+                        );
+                    }
+                }
+                y = band_end;
+            }
+            roi_block_base += ((bottom - top) as usize) * blocks_per_row;
+        }
+        let tail_start = left.max(vector_right);
+        if tail_start < right {
+            for y in top..bottom {
+                let row = target.add((y * tw) as usize);
+                let row_x = y as f32 * b;
+                let row_y = y as f32 * e;
+                let mut x = tail_start;
+                while x < right {
+                    let sx = round_coordinate(_mm_set_ss(((x as f32) * a + row_x) + c));
+                    let sy = round_coordinate(_mm_set_ss(((x as f32) * d + row_y) + f));
+                    total += pixel_loss(source, sw, sh, sx, sy, *row.add(x as usize));
+                    x += 1;
+                }
             }
         }
         output.add(index).write(total);

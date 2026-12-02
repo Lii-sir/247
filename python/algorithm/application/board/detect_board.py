@@ -1167,7 +1167,12 @@ class DetectBoard(JointGeometry):
             cleaned, mask_offset = _geometry.clean_mask_crop(
                 mask, min_area=self.min_component_area, kernel_size=5, bounds=instance.get("_mask_bbox")
             )
-            remember_wire_cleaning(instance, mask, cleaned, mask_offset, self.min_component_area, 5)
+            full_wire_offset = offset + mask_offset
+            geom_2d = _mask_geometry(cleaned, offset=full_wire_offset, epsilon=2.0)
+            remember_wire_cleaning(
+                instance, mask, cleaned, mask_offset, self.min_component_area, 5,
+                geometry_2d=((int(full_wire_offset[0]), int(full_wire_offset[1])), geom_2d),
+            )
             bending = _geometry.measure_wire_bending(
                 cleaned, roi_boxes, min_ratio=self.rectangle_ratio_threshold,
                 mask_offset=mask_offset, output_offset=offset,
@@ -1181,9 +1186,7 @@ class DetectBoard(JointGeometry):
                     "region_id": len(output) + 1,
                     "instance_id": int(instance["instance_id"]),
                     "class_name": str(instance["class_name"]),
-                    "mask_2d": _mask_geometry(
-                        cleaned, offset=offset + mask_offset, epsilon=2.0
-                    ),
+                    "mask_2d": geom_2d,
                     "bending_2d": bending,
                 }
             )

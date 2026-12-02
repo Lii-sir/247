@@ -716,6 +716,7 @@ class _AffineScore:
         # overwrite each other's warp or comparison output.
         self._warp_buffer = np.empty(target.shape, dtype=source.dtype) if score_mode == "full" else None
         self._difference_buffers = [np.empty(item.shape, dtype=np.bool_) for item in self.targets]
+        self._matrix_buffer = np.zeros((2, 3), dtype=np.float64)
         self._native_score = (
             make_scorer(source, target, rois)
             if score_mode == "full" and _PROCESS_NATIVE_VALIDATED is not False
@@ -737,17 +738,29 @@ class _AffineScore:
         else:
             self.misses += 1
             compute_started = time.perf_counter()
-            matrix = _scaled_affine(parameters)
-            if self.ratios != (1.,1.,1.,1.):
-                sx,sy,tx,ty = self.ratios
-                matrix[:,0] /= sx
-                matrix[:,1] /= sy
-                matrix[0,:] *= tx
-                matrix[1,:] *= ty
+            sx_p, sy_p, kxy_p, kyx_p, cx_p, cy_p = (
+                float(parameters[0]), float(parameters[1]), float(parameters[2]),
+                float(parameters[3]), float(parameters[4]), float(parameters[5]),
+            )
+            matrix = self._matrix_buffer
+            r0, r1 = matrix[0], matrix[1]
+            m02 = cx_p - sx_p * 1000.0 - kxy_p * 400.0
+            m12 = cy_p - kyx_p * 1000.0 - sy_p * 400.0
+            if self.ratios == (1., 1., 1., 1.):
+                r0[0], r0[1], r0[2] = sx_p, kxy_p, m02
+                r1[0], r1[1], r1[2] = kyx_p, sy_p, m12
+            else:
+                rsx, rsy, rtx, rty = self.ratios
+                r0[0] = (sx_p / rsx) * rtx
+                r0[1] = (kxy_p / rsy) * rtx
+                r0[2] = m02 * rtx
+                r1[0] = (kyx_p / rsx) * rty
+                r1[1] = (sy_p / rsy) * rty
+                r1[2] = m12 * rty
             zones = self._score_zones(matrix)
-            penalty = self.penalty_weight * ((parameters[2]/max(self.shear_limit,1e-6))**2
-                                            +(parameters[3]/max(self.shear_limit,1e-6))**2)
-            value = float(np.mean(zones)+penalty)
+            penalty = self.penalty_weight * ((kxy_p / max(self.shear_limit, 1e-6)) ** 2
+                                             + (kyx_p / max(self.shear_limit, 1e-6)) ** 2)
+            value = float(np.mean(zones) + penalty)
             self.warps += 1
             self.compute_seconds += time.perf_counter()-compute_started
             if self.cache_enabled and np.isfinite(value):
