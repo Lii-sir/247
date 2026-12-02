@@ -113,9 +113,11 @@ class MaskMappingInputTests(unittest.TestCase):
         np.testing.assert_allclose([.65, .9, .35, .8], [item["confidence"] for item in instances])
         self.assertEqual([(24, 2, 2, 2), (2, 2, 8, 8), (20, 14, 5, 5), (5, 5, 4, 4)],
                          [item["_mask_bbox"] for item in instances])
+        from algorithm.vision2d import mask_access
         self.assertEqual([4, 40, 25, 16], [item["_mask_area_px"] for item in instances])
-        self.assertEqual(255, instances[1]["mask"][5, 5])
-        self.assertEqual(255, instances[3]["mask"][5, 5])
+        self.assertEqual(255, mask_access.full_of(instances[1])[5, 5])
+        self.assertEqual(255, mask_access.full_of(instances[3])[5, 5])
+        self.assertTrue(all(item.get("_mask_is_crop") is True for item in instances))
         np.testing.assert_array_equal(masks, result.masks.data.numpy())
         result.orig_shape = masks.shape[1:]
         result.boxes.xyxy = torch.tensor([[1.5, 1.5, 26., 6.], [5., 5., 10., 10.],
@@ -169,12 +171,15 @@ class MaskMappingInputTests(unittest.TestCase):
         self.assertEqual((6, 5, 1, 1), pixel["_mask_bbox"])
         self.assertAlmostEqual(.55, rectangle["confidence"])
         self.assertAlmostEqual(.95, pixel["confidence"])
+        from algorithm.vision2d import mask_access
         expected = np.zeros((8, 8), dtype=np.uint8)
         expected[5, 6] = 255
-        np.testing.assert_array_equal(pixel["mask"], expected)
+        self.assertEqual((1, 1), pixel["mask"].shape)
+        np.testing.assert_array_equal(mask_access.full_of(pixel), expected)
 
     def test_single_pixel_with_more_than_255_confidence_ranks(self):
         import torch
+        from algorithm.vision2d import mask_access
         from algorithm.vision2d.segmentation_instances import extract_instances
 
         masks = torch.zeros((256, 5, 5), dtype=torch.uint8)
@@ -183,7 +188,8 @@ class MaskMappingInputTests(unittest.TestCase):
             boxes=SimpleNamespace(cls=torch.ones(256), conf=torch.linspace(.1, .9, 256)), names={1: "wire"})
         instance, = extract_instances(result, (5, 5), 1)
         self.assertEqual((3, 2, 1, 1), instance["_mask_bbox"])
-        self.assertEqual(255, instance["mask"][2, 3])
+        self.assertEqual((1, 1), instance["mask"].shape)
+        self.assertEqual(255, mask_access.full_of(instance)[2, 3])
         self.assertAlmostEqual(.9, instance["confidence"])
 
 

@@ -32,20 +32,30 @@ def measure_chip_alignment(
         if mask.ndim != 2:
             continue
         binary = mask if mask.dtype == np.uint8 else (mask > 0).astype(np.uint8)
+        compact = bool(instance.get("_mask_is_crop"))
         bounds = instance.get("_mask_bbox")
         mask_area = instance.get("_mask_area_px")
         if mask_area is None:
             counted = binary
-            if bounds is not None:
+            if bounds is not None and not compact:
                 x, y, box_width, box_height = bounds
                 counted = binary[y:y + box_height, x:x + box_width]
             mask_area = int(cv2.countNonZero(counted))
         if mask_area < min_area:
             continue
-        x, y, box_width, box_height = cv2.boundingRect(binary) if bounds is None else bounds
+        if compact:
+            if bounds is None:
+                continue
+            x, y, box_width, box_height = bounds
+            patch = binary
+            origin = (int(x), int(y))
+        else:
+            x, y, box_width, box_height = cv2.boundingRect(binary) if bounds is None else bounds
+            patch = binary[y:y + box_height, x:x + box_width]
+            origin = (int(x), int(y))
         contours, _ = cv2.findContours(
-            binary[y:y + box_height, x:x + box_width],
-            cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE, offset=(x, y))
+            patch,
+            cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE, offset=origin)
         contours = [contour for contour in contours if cv2.contourArea(contour) > 0]
         if not contours:
             continue

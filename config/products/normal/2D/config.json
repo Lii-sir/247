@@ -16,6 +16,10 @@
       }
     },
     "parameters": {
+      "mask": {
+        "compact_instance_masks": true,
+        "说明": "实例掩码只保留包围盒内像素（一片 30 实例 4.12MB→几十KB；整板 2D 缓存 1.3GB→约100MB）。排障需要整幅掩码时可设为 false。"
+      },
       "crop": {
         "circle_search_roi": [
           3100,

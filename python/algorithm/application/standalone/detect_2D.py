@@ -373,7 +373,9 @@ class Detect2D:
         ox, oy = box[:2]
         for result in predictions or []:
             if getattr(result, "masks", None) is not None:
-                for instance in extract_instances(result, roi.shape[:2], self.mask_config["min_component_area"]):
+                for instance in extract_instances(
+                    result, roi.shape[:2], self.mask_config["min_component_area"], compact=False
+                ):
                     x, y, width, height = instance["_mask_bbox"]
                     instance.update(instance_id=len(output) + 1,
                         x1=float(x + ox), y1=float(y + oy),

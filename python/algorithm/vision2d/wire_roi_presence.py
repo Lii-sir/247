@@ -40,11 +40,16 @@ def check_wire_roi_presence(
             # measurement in the ROI containing its original instance.
         mask = np.asarray(item["mask"]) > 0
         height, width = mask.shape
+        if item.get("_mask_is_crop"):
+            bounds = item.get("_mask_bbox")
+            bx, by = (int(bounds[0]), int(bounds[1])) if bounds is not None else (0, 0)
+        else:
+            bx, by = 0, 0
         overlaps = []
         for raw_box in roi_boxes:
             x1, y1, x2, y2 = (int(value) for value in raw_box)
-            left, top = max(0, x1), max(0, y1)
-            right, bottom = min(width, x2), min(height, y2)
+            left, top = max(0, x1 - bx), max(0, y1 - by)
+            right, bottom = min(width, x2 - bx), min(height, y2 - by)
             count = int(np.count_nonzero(mask[top:bottom, left:right])) if left < right and top < bottom else 0
             overlaps.append(count)
         if not overlaps or max(overlaps) <= 0:

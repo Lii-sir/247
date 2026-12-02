@@ -34,7 +34,7 @@ def transfer_instance_crops(result, image_shape):
     return crops, metadata, names
 
 
-def build_instances_from_crops(transferred, image_shape, min_area):
+def build_instances_from_crops(transferred, image_shape, min_area, *, compact=True):
     """Run CPU connected-component labeling on transferred mask crops."""
     if transferred is None:
         return []
@@ -51,7 +51,7 @@ def build_instances_from_crops(transferred, image_shape, min_area):
     for class_id, predictions in classes.items():
         class_name = names.get(class_id, names.get(str(class_id), class_id)) if isinstance(names, dict) else class_id
         for group in _neighbor_groups(predictions):
-            components.extend(_label_group(group, image_shape, min_area, class_id, str(class_name)))
+            components.extend(_label_group(group, image_shape, min_area, class_id, str(class_name), compact=compact))
 
     instances = []
     for instance_id, (_, instance) in enumerate(sorted(components, key=lambda item: item[0]), 1):
@@ -60,9 +60,9 @@ def build_instances_from_crops(transferred, image_shape, min_area):
     return instances
 
 
-def extract_instances(result, image_shape, min_area):
+def extract_instances(result, image_shape, min_area, *, compact=True):
     transferred = transfer_instance_crops(result, image_shape)
-    return build_instances_from_crops(transferred, image_shape, min_area)
+    return build_instances_from_crops(transferred, image_shape, min_area, compact=compact)
 
 
 def _transfer_crops(masks, coordinates, image_shape):
@@ -114,7 +114,7 @@ def _neighbor_groups(predictions):
     return groups
 
 
-def _label_group(group, image_shape, min_area, class_id, class_name):
+def _label_group(group, image_shape, min_area, class_id, class_name, *, compact=False):
     if len(group) == 1:
         source, score, (left, top, _, _), foreground = group[0]
         ranks = None
@@ -136,19 +136,28 @@ def _label_group(group, image_shape, min_area, class_id, class_name):
     if foreground.size < min_area:
         return
     _, labels, stats, _ = cv2.connectedComponentsWithStats(foreground, connectivity=8)
+    full_shape = (int(image_shape[0]), int(image_shape[1]))
     for label, (x, y, width, height, area) in enumerate(stats[1:], 1):
         if area < min_area:
             continue
         region = np.s_[y:y+height, x:x+width]
         x0, y0 = int(left+x), int(top+y)
-        mask = np.zeros(image_shape, dtype=np.uint8)
-        component = mask[y0:y0+height, x0:x0+width]
+        if compact:
+            mask = np.zeros((int(height), int(width)), dtype=np.uint8)
+            component = mask
+        else:
+            mask = np.zeros(image_shape, dtype=np.uint8)
+            component = mask[y0:y0+height, x0:x0+width]
         # OpenCV 5's scalar compare can reject a 1x1 label region.
         np.equal(labels[region], label, out=component)
         if ranks is not None:
             _, best_rank, _, _ = cv2.minMaxLoc(ranks[region], mask=component)
             source, score = group[int(best_rank) - 1][:2]
         component *= 255
-        yield source, dict(class_id=class_id, class_name=class_name, confidence=score, mask=mask,
+        instance = dict(class_id=class_id, class_name=class_name, confidence=score, mask=mask,
             _mask_bbox=(x0, y0, int(width), int(height)), _mask_area_px=int(area), _mask_binary_255=True,
             rectangle=None, rectangle_ratio=1., is_ok=True)
+        if compact:
+            instance["_mask_is_crop"] = True
+            instance["_mask_full_shape"] = full_shape
+        yield source, instance

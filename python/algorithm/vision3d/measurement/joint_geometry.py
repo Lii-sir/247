@@ -22,6 +22,7 @@ from algorithm.runtime.defect_plan import (
 )
 from algorithm.runtime.timing import timed_call
 from algorithm.vision2d import defect_geometry as _geometry
+from algorithm.vision2d import mask_access as _mask_access
 from algorithm.vision2d.instance_geometry import component_geometry, mask_geometry as _mask_geometry
 from algorithm.vision2d.wire_preparation import cached_wire_cleaning
 
@@ -92,7 +93,7 @@ class JointGeometry:
     def _align_instances_with_projection(self, instances, depth_shape, registration, crop_box=None):
         instances = list(instances)
         crop = tuple(crop_box or self.crop_roi)
-        supported_shapes = [item["mask"].shape for item in instances if self._projection_bounds(item) is not None]
+        supported_shapes = [_mask_access.full_shape_of(item) for item in instances if self._projection_bounds(item) is not None]
         projection = None
         if len(supported_shapes) >= 2 and supported_shapes.count(supported_shapes[0]) >= 2:
             projection = timed_call("mask_projection_table_ms", CropMaskProjection.make,
@@ -115,7 +116,13 @@ class JointGeometry:
                 or not isinstance(mask, np.ndarray) or mask.ndim != 2 or mask.dtype != np.uint8):
             return None
         left, top, width, height = bounds
-        if 0 <= left < left + width <= mask.shape[1] and 0 <= top < top + height <= mask.shape[0]:
+        if instance.get("_mask_is_crop"):
+            if mask.shape != (height, width):
+                return None
+            full_h, full_w = _mask_access.full_shape_of(instance)
+        else:
+            full_h, full_w = mask.shape
+        if 0 <= left < left + width <= full_w and 0 <= top < top + height <= full_h:
             return bounds
         return None
 
@@ -127,7 +134,7 @@ class JointGeometry:
         crop_box: Sequence[int] | None = None,
         projection: CropMaskProjection | None = None,
     ) -> Dict[str, Any]:
-        crop_mask = instance["mask"]
+        crop_mask = _mask_access.full_of(instance) if instance.get("_mask_is_crop") else instance["mask"]
         crop_box = tuple(crop_box or self.crop_roi)
         bounds = self._projection_bounds(instance) if projection is not None else None
         if bounds is not None and crop_mask.shape == projection.source_shape:
@@ -682,7 +689,10 @@ class JointGeometry:
                                  else wire["_mask_2d_array"], dtype=np.uint8)
         # Clean the complete instance within its bbox, preserving morphology
         # halo. The 2D bending/presence ROIs never filter or clip height pixels.
-        cached = cached_wire_cleaning(wire, source_mask, parameters=(self.min_component_area, 5))
+        cache_source = wire.get("mask") if class_name == "wire" else source_mask
+        cached = cached_wire_cleaning(wire, cache_source, parameters=(self.min_component_area, 5))
+        if cached is None and cache_source is not source_mask:
+            cached = cached_wire_cleaning(wire, source_mask, parameters=(self.min_component_area, 5))
         if cached is None:
             clean_bounds = (
                 wire.get("_thin_wire_bbox") if class_name == "thin" else wire.get("_mask_bbox")

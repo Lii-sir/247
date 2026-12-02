@@ -88,6 +88,9 @@ class DetectBoard(JointGeometry):
         self.expected_piece_count = 10
         self.crop_roi = (1700, 0, 3900, 2700)
         self.min_component_area = 100
+        # Store per-instance masks cropped to their _mask_bbox by default; set
+        # common_2d.parameters.mask.compact_instance_masks=false to fall back to full crop masks.
+        self.compact_instance_masks = True
         self.wire_rois = [(280, 350, 1120, 520), (380, 1400, 1230, 2460)]
         self.rectangle_ratio_threshold = 0.75
         self.yolo_parameters = dict(DEFAULT_ALGORITHM_PARAMETERS)
@@ -331,6 +334,16 @@ class DetectBoard(JointGeometry):
         self.min_component_area = int(mask_config.get("min_component_area", 100))
         if self.min_component_area <= 0:
             raise ValueError("mask.min_component_area must be positive")
+        raw_compact = mask_config.get("compact_instance_masks", True)
+        if not isinstance(raw_compact, bool):
+            raise ValueError("mask.compact_instance_masks must be a boolean")
+        self.compact_instance_masks = raw_compact
+        mode_label = "包围盒紧凑" if self.compact_instance_masks else "整幅"
+        print(
+            f"[2D] 实例掩码存储={mode_label}（compact_instance_masks={self.compact_instance_masks}）",
+            file=sys.stderr,
+            flush=True,
+        )
 
         wire_config = feature_parameters(config, "wire_bending_2d")
         raw_rois = crop_config.get("wire_rois")
@@ -599,9 +612,11 @@ class DetectBoard(JointGeometry):
         """Run CPU connected components and snapshot immutable dicts for parallel silver checks."""
         if "instances" not in prepared:
             transferred = prepared.pop("_transferred_crops", None)
+            compact = bool(getattr(self, "compact_instance_masks", True))
             prepared["instances"] = timed_call(
                 "mask_extract_to_cpu_ms", build_instances_from_crops,
                 transferred, prepared["crop"].shape[:2], self.min_component_area,
+                compact=compact,
             )
         prepared["_cpu_2d_instances"] = [dict(item) for item in prepared["instances"]]
 
@@ -1213,7 +1228,8 @@ class DetectBoard(JointGeometry):
             torch.cuda.synchronize(device)
 
     def _extract_instances(self, result: Any, crop_shape: tuple[int, int]):
-        return extract_instances(result, crop_shape, self.min_component_area)
+        compact = bool(getattr(self, "compact_instance_masks", True))
+        return extract_instances(result, crop_shape, self.min_component_area, compact=compact)
 
     def _measure_2d_wire_instances(self, instances, roi_boxes, crop_box):
         """Check each connected wire or thin component for bending."""
@@ -1224,9 +1240,14 @@ class DetectBoard(JointGeometry):
             if class_name not in {"wire", "thin"}:
                 continue
             mask = np.asarray(instance.get("mask"), dtype=np.uint8)
+            compact = bool(instance.get("_mask_is_crop"))
+            bounds = instance.get("_mask_bbox")
             cleaned, mask_offset = _geometry.clean_mask_crop(
-                mask, min_area=self.min_component_area, kernel_size=5, bounds=instance.get("_mask_bbox")
+                mask, min_area=self.min_component_area, kernel_size=5,
+                bounds=None if compact else bounds,
             )
+            if compact and bounds is not None:
+                mask_offset = (int(mask_offset[0]) + int(bounds[0]), int(mask_offset[1]) + int(bounds[1]))
             full_wire_offset = offset + mask_offset
             geom_2d = _mask_geometry(cleaned, offset=full_wire_offset, epsilon=2.0)
             remember_wire_cleaning(
