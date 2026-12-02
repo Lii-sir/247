@@ -1,0 +1,151 @@
+{
+  "format": "validation-lab-workflow",
+  "version": 2,
+  "name": "检测流程",
+  "nodes": [
+    {
+      "mode": "manual_2d",
+      "board_id": "",
+      "piece_spec": "1"
+    },
+    {
+      "mode": "delay",
+      "delay_ms": "300"
+    },
+    {
+      "mode": "manual_2d",
+      "board_id": "",
+      "piece_spec": "2"
+    },
+    {
+      "mode": "delay",
+      "delay_ms": "300"
+    },
+    {
+      "mode": "manual_2d",
+      "board_id": "",
+      "piece_spec": "3"
+    },
+    {
+      "mode": "delay",
+      "delay_ms": "300"
+    },
+    {
+      "mode": "manual_2d",
+      "board_id": "",
+      "piece_spec": "4"
+    },
+    {
+      "mode": "delay",
+      "delay_ms": "300"
+    },
+    {
+      "mode": "manual_2d",
+      "board_id": "",
+      "piece_spec": "5"
+    },
+    {
+      "mode": "delay",
+      "delay_ms": "300"
+    },
+    {
+      "mode": "manual_2d",
+      "board_id": "",
+      "piece_spec": "6"
+    },
+    {
+      "mode": "delay",
+      "delay_ms": "300"
+    },
+    {
+      "mode": "manual_2d",
+      "board_id": "",
+      "piece_spec": "7"
+    },
+    {
+      "mode": "delay",
+      "delay_ms": "300"
+    },
+    {
+      "mode": "manual_2d",
+      "board_id": "",
+      "piece_spec": "8"
+    },
+    {
+      "mode": "delay",
+      "delay_ms": "300"
+    },
+    {
+      "mode": "manual_2d",
+      "board_id": "",
+      "piece_spec": "9"
+    },
+    {
+      "mode": "delay",
+      "delay_ms": "300"
+    },
+    {
+      "mode": "manual_2d",
+      "board_id": "",
+      "piece_spec": "10"
+    },
+    {
+      "mode": "delay",
+      "delay_ms": "1000"
+    },
+    {
+      "mode": "pitch_start",
+      "board_id": ""
+    },
+    {
+      "mode": "pitch_piece_3d",
+      "board_id": "",
+      "piece_spec": "1"
+    },
+    {
+      "mode": "pitch_piece_3d",
+      "board_id": "",
+      "piece_spec": "2"
+    },
+    {
+      "mode": "pitch_piece_3d",
+      "board_id": "",
+      "piece_spec": "3"
+    },
+    {
+      "mode": "pitch_piece_3d",
+      "board_id": "",
+      "piece_spec": "4"
+    },
+    {
+      "mode": "pitch_piece_3d",
+      "board_id": "",
+      "piece_spec": "5"
+    },
+    {
+      "mode": "pitch_piece_3d",
+      "board_id": "",
+      "piece_spec": "6"
+    },
+    {
+      "mode": "pitch_piece_3d",
+      "board_id": "",
+      "piece_spec": "7"
+    },
+    {
+      "mode": "pitch_piece_3d",
+      "board_id": "",
+      "piece_spec": "8"
+    },
+    {
+      "mode": "pitch_piece_3d",
+      "board_id": "",
+      "piece_spec": "9"
+    },
+    {
+      "mode": "pitch_piece_3d",
+      "board_id": "",
+      "piece_spec": "10"
+    }
+  ]
+}

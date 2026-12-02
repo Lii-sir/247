@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <PlatformTarget>x64</PlatformTarget>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <BridgeBin>$(MSBuildThisFileDirectory)..\..\src\Bridge\bin\x64\Release\net48</BridgeBin>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="HostWorkflowExample.cs" />
+    <Reference Include="Bridge"><HintPath>$(BridgeBin)\Bridge.dll</HintPath></Reference>
+    <Reference Include="SmartRay.PitchCorrection"><HintPath>..\..\smartray_pitch_dll\bin\Release\SmartRay.PitchCorrection.dll</HintPath></Reference>
+    <Reference Include="System.Text.Json"><HintPath>$(BridgeBin)\System.Text.Json.dll</HintPath></Reference>
+    <Reference Include="System.Memory"><HintPath>$(BridgeBin)\System.Memory.dll</HintPath></Reference>
+    <Reference Include="System.Runtime.CompilerServices.Unsafe"><HintPath>$(BridgeBin)\System.Runtime.CompilerServices.Unsafe.dll</HintPath></Reference>
+  </ItemGroup>
+</Project>
