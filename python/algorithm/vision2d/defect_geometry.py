@@ -89,7 +89,8 @@ def clean_mask(mask: np.ndarray, min_area: int = 500, kernel_size: int = 5) -> n
 
 
 def clean_mask_crop(mask: np.ndarray, min_area: int = 500,
-                    kernel_size: int = 5, *, bounds=None) -> tuple[np.ndarray, tuple[int, int]]:
+                    kernel_size: int = 5, *, bounds=None,
+                    full_shape: tuple[int, int] | None = None) -> tuple[np.ndarray, tuple[int, int]]:
     """Clean the entire instance within its bounds, retaining its crop offset."""
     source = np.asarray(mask)
     binary = source if source.dtype == np.uint8 else (source > 0).astype(np.uint8)
@@ -99,6 +100,15 @@ def clean_mask_crop(mask: np.ndarray, min_area: int = 500,
     # Closing followed by opening has four primitive operations. Keep enough
     # zero context for their full dependency radius, or the original image edge.
     padding = 4 * (kernel_size // 2)
+    if full_shape is not None:
+        full_h, full_w = int(full_shape[0]), int(full_shape[1])
+        x0, y0 = max(0, x - padding), max(0, y - padding)
+        x1 = min(full_w, x + width + padding)
+        y1 = min(full_h, y + height + padding)
+        patch = np.zeros((y1 - y0, x1 - x0), dtype=binary.dtype)
+        patch[y - y0:y - y0 + height, x - x0:x - x0 + width] = binary
+        cleaned = clean_mask(patch, min_area, kernel_size)
+        return cleaned, (x0, y0)
     x0, y0 = max(0, x - padding), max(0, y - padding)
     x1 = min(binary.shape[1], x + width + padding)
     y1 = min(binary.shape[0], y + height + padding)

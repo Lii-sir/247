@@ -1240,14 +1240,16 @@ class DetectBoard(JointGeometry):
             if class_name not in {"wire", "thin"}:
                 continue
             mask = np.asarray(instance.get("mask"), dtype=np.uint8)
-            compact = bool(instance.get("_mask_is_crop"))
             bounds = instance.get("_mask_bbox")
-            cleaned, mask_offset = _geometry.clean_mask_crop(
-                mask, min_area=self.min_component_area, kernel_size=5,
-                bounds=None if compact else bounds,
-            )
-            if compact and bounds is not None:
-                mask_offset = (int(mask_offset[0]) + int(bounds[0]), int(mask_offset[1]) + int(bounds[1]))
+            if instance.get("_mask_is_crop"):
+                cleaned, mask_offset = _geometry.clean_mask_crop(
+                    mask, min_area=self.min_component_area, kernel_size=5,
+                    bounds=bounds, full_shape=instance.get("_mask_full_shape"),
+                )
+            else:
+                cleaned, mask_offset = _geometry.clean_mask_crop(
+                    mask, min_area=self.min_component_area, kernel_size=5, bounds=bounds,
+                )
             full_wire_offset = offset + mask_offset
             geom_2d = _mask_geometry(cleaned, offset=full_wire_offset, epsilon=2.0)
             remember_wire_cleaning(
