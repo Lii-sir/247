@@ -394,6 +394,27 @@ class ThreadBudgetTests(unittest.TestCase):
             finally:
                 server.close()
 
+    def test_standalone_2d_uses_one_gpu_worker_and_releases_previous_board(self):
+        server = AlgorithmServer()
+        self.addCleanup(server.close)
+        board = Mock()
+        standalone = Mock()
+        standalone.handle_init.return_value = {"ok": True}
+        server.board = board
+        server.two_d = standalone
+        server._active_stage = "board"
+        config = {"common_2d": {"parameters": {"threading": {"gpu_workers": 2}}}}
+        req = {"cmd": "reload_defect_config", "config_text": "{}"}
+        self.assertIn("init_algorithm", server.handle_request(req)["error"])
+        standalone.handle_reload_defect_config.assert_not_called()
+        result = server.handle_init_algorithm({"stage": "2d", "config_text": json.dumps(config)})
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(1, result["threading"]["gpu_workers"])
+        board.release.assert_called_once()
+        self.assertIsNone(server.board)
+        server.handle_request(req)
+        standalone.handle_reload_defect_config.assert_called_once_with(req)
+
     def test_stage_config_accepts_worker_budget_above_13(self):
         config = {
             "common_2d": {

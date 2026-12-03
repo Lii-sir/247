@@ -95,10 +95,10 @@ class ExactBlocks:
     """
     def __init__(self,source,target,rois,values,band_height=64):
         started=time.perf_counter()
-        loaded=_affine_native._load_library()
-        if loaded is None or loaded[2] is None:
-            raise RuntimeError('The current validated AVX2/FMA exact-scoring DLL is required')
-        self.build,self.kernel=loaded[2]
+        loaded=_affine_native._load_block_counts()
+        if loaded is None:
+            raise RuntimeError('The AVX2/FMA exact-scoring DLL with block counts is required')
+        self.build,self.kernel=loaded
         self.source=np.zeros(source.size+3,np.uint8)
         self.source[:-3]=source.ravel()
         self.target=np.ascontiguousarray(target)

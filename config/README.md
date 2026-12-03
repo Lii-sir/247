@@ -48,3 +48,5 @@
 ## 上位机提交
 
 使用 `InitAlgorithm("board")` 加载默认配置，或用 `InitAlgorithm("board", configPath)` 加载指定型号的配置。上位机按相同板号、片号分别提交 `detect_2d_piece` 和 `detect_3d_piece`，深度图在调用端完成切片和矫正。C# 和测高结果字段参见[接口说明](../process/OUTPUT_PARAMETERS.md)。
+
+板级参数更新走 `InitAlgorithm("board", configPath)`。`ReloadDefectConfig` 面向独立 2D 入口，使用已配置的模型路径重新加载 2D 检测器，使外观模型的配置随之更新。独立 2D 使用一个 GPU 工作位，板级的 `gpu_workers` 控制联合检测的模型副本。

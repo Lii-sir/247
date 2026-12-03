@@ -36,14 +36,14 @@ class SilverReuseTests(unittest.TestCase):
 
     def test_one_inspection_reuses_union_and_chip_components(self):
         shape,items=self.fixture()
-        original=silver._union_masks
-        with patch.object(silver,'_union_masks',wraps=original) as unions, \
+        original=silver._union_masks_with_bounds
+        with patch.object(silver,'_union_masks_with_bounds',wraps=original) as unions, \
              patch.object(silver.cv2,'connectedComponentsWithStats',wraps=cv2.connectedComponentsWithStats) as ccl:
             result=silver.inspect_masks(items,shape,dict(overflow=dict(boundary=dict(mode='chip_expansion',min_chip_area_px=5)),
                 continuity=dict(min_chip_area_px=5)))
         requests=[tuple(call.args[1]) for call in unions.call_args_list]
         self.assertEqual(requests.count(('chip',)),1);self.assertEqual(requests.count(('silver',)),1)
-        self.assertEqual(ccl.call_count,2) # Shared chip labels and overflow candidates.
+        self.assertEqual(ccl.call_count,1) # Shared chip labels. This fixture has no overflow candidates.
         self.assertLess(ccl.call_args_list[0].args[0].size,np.prod(shape))
         self.assertTrue(result['enabled'])
 

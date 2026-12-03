@@ -232,7 +232,7 @@ class RegistrationSchedulingTests(unittest.TestCase):
         self.assertEqual(2, counts["peak_registration"])
         self.assertEqual(2, counts["peak_measurement"])
 
-    def test_registration_failure_never_submits_measurement_and_board_can_retry(self):
+    def test_registration_failure_requires_new_2d_before_retry(self):
         self.prepared()
         original = self.detector.register_prepared_piece
         self.detector.register_prepared_piece = Mock(side_effect=ValueError("bad registration"))
@@ -242,6 +242,10 @@ class RegistrationSchedulingTests(unittest.TestCase):
         self.assertIn("bad registration", result["message"])
         self.detector.measure_registered_piece.assert_not_called()
         self.detector.register_prepared_piece = original
+        retry = self.pipeline.submit_3d_piece(depth_piece_request("A")).result(3)
+        self.assertEqual(result["message"], retry["message"])
+        self.detector.measure_registered_piece.assert_not_called()
+        self.assertTrue(self.pipeline.submit_2d(dict(board_id="A", piece_id=1)).result(3)["ok"])
         self.assertTrue(self.pipeline.submit_3d_piece(depth_piece_request("A")).result(3)["ok"])
 
     def test_release_during_registration_does_not_submit_old_result(self):

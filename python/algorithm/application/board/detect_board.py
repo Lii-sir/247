@@ -1,7 +1,6 @@
 """Circle-relative 2D and joint 3D inspection of individual pieces."""
 from __future__ import annotations
 
-import gc
 import io
 import queue
 import sys
@@ -15,6 +14,7 @@ import cv2
 import numpy as np
 import torch
 
+from algorithm.runtime.cuda_cleanup import release_cuda_resources
 from algorithm.runtime.config import (
     DEFAULT_ALGORITHM_PARAMETERS,
     feature_parameters,
@@ -1302,6 +1302,7 @@ class DetectBoard(JointGeometry):
         self._instance_tasks.close()
         for resource in self._gpu_worker_resources[1:]:
             resource["inspector"].release()
+        resource = None
         self._gpu_worker_resources = []
         self._gpu_worker_slots = queue.Queue()
         self.model = None
@@ -1320,9 +1321,7 @@ class DetectBoard(JointGeometry):
         self.chip_anomaly_inspector = None
         with self._piece_cache_lock:
             self._piece_cache.clear()
-        gc.collect()
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        release_cuda_resources()
 
     @staticmethod
     def elapsed_ms(start: float) -> float:

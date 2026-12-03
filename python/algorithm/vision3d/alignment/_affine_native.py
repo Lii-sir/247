@@ -38,28 +38,32 @@ def _load_library():
             batch.restype = None
         build_masks = getattr(library, "build_affine_block_masks", None)
         score_masks = getattr(library, "score_affine_block_masks", None)
-        build_blocks = getattr(library, "build_affine_block_counts", None)
-        score_blocks = getattr(library, "score_affine_block_counts", None)
-        blocks = None
-        if build_masks is not None and score_masks is not None:
-            build_masks.argtypes = (c_void_p, c_size_t, c_size_t, c_void_p, c_size_t, c_void_p,
-                                    c_size_t, c_void_p, c_void_p, c_size_t)
-            build_masks.restype = c_bool
-            score_masks.argtypes = (c_void_p, c_int32, c_int32, c_void_p, c_int32, c_void_p,
-                                    c_void_p, c_void_p, c_void_p, c_size_t, c_void_p)
-            score_masks.restype = None
-            blocks = build_masks, score_masks
-        elif build_blocks is not None and score_blocks is not None:
-            build_blocks.argtypes = (c_void_p, c_size_t, c_size_t, c_void_p, c_size_t, c_void_p,
-                                     c_size_t, c_void_p, c_void_p, c_size_t)
-            build_blocks.restype = c_bool
-            score_blocks.argtypes = (c_void_p, c_int32, c_int32, c_void_p, c_int32, c_void_p,
-                                     c_void_p, c_void_p, c_void_p, c_size_t, c_void_p)
-            score_blocks.restype = None
-            blocks = build_blocks, score_blocks
+        blocks = _bind_block_kernels(build_masks, score_masks) or _load_block_counts()
         return kernel, batch, blocks
     except (AttributeError, OSError):
         return None
+
+
+def _bind_block_kernels(build, score):
+    if build is None or score is None:
+        return None
+    build.argtypes = (c_void_p, c_size_t, c_size_t, c_void_p, c_size_t, c_void_p,
+                      c_size_t, c_void_p, c_void_p, c_size_t)
+    build.restype = c_bool
+    score.argtypes = (c_void_p, c_int32, c_int32, c_void_p, c_int32, c_void_p,
+                      c_void_p, c_void_p, c_void_p, c_size_t, c_void_p)
+    score.restype = None
+    return build, score
+
+
+@lru_cache(maxsize=1)
+def _load_block_counts():
+    """Bind the count ABI for callers with one byte of storage per block."""
+    library = _raw_dll()
+    return _bind_block_kernels(
+        getattr(library, "build_affine_block_counts", None),
+        getattr(library, "score_affine_block_counts", None),
+    )
 
 
 @lru_cache(maxsize=1)

@@ -25,6 +25,8 @@ class FakeClient:
         self.process=SimpleNamespace(pid=123,poll=lambda:None)
         self.timeline=[];self.log=io.StringIO();self.requests=[];self.closed=False
         self.condition=threading.Condition();self.pieces={};self.released=set();self.fail_piece=None
+        self.pending_lock=self.condition
+    take_timings = lab.ProtocolClient.take_timings
     def request(self, q, timeout, *, on_sent=None):
         with self.condition:
             self.requests.append(q)
@@ -70,6 +72,41 @@ class ValidationTests(unittest.TestCase):
             path=self.root/name
             Image.fromarray(np.full((4,4),33000,np.uint16)).save(path) if kind=='3d' else Image.new('RGB',(4,4)).save(path)
             self.rows.append(dict(kind=kind,name=name,path=str(path),board_id='02',piece_id=piece))
+
+    def test_failed_initialization_closes_client_and_can_retry(self):
+        class RejectFirst(FakeClient):
+            def request(self, q, timeout, **kwargs):
+                if q["cmd"] == "init_algorithm":
+                    return {"ok": False, "error": "bad model"}
+                return super().request(q, timeout, **kwargs)
+
+        first, second = RejectFirst(), FakeClient()
+        clients = iter((first, second))
+        runner = lab.Runner(self.root, client_factory=lambda *a, **k: next(clients))
+        self.addCleanup(runner.stop)
+        request = init_request()
+        with self.assertRaisesRegex(RuntimeError, "bad model"):
+            runner._ensure(request, lambda _: None)
+        self.assertTrue(first.closed)
+        self.assertIsNone(runner.client)
+        self.assertFalse(runner._ensure(request, lambda _: None)["model_reused"])
+        self.assertIs(runner.client, second)
+
+    def test_http_idle_maintenance_expires_completed_pitch_cache(self):
+        server = lab.Server(0, self.root / 'idle-cleanup')
+        self.addCleanup(server.server_close)
+        pitch = server.runner._pitch
+        segmentation = lab.SegmentationConfig.from_dict(dict(mode='fixed', expected_piece_count=2,
+            fixed_rois=[[0, 0, 4, 2], [0, 2, 4, 4]]))
+        settings = dict(enabled_3d=False)
+        key = pitch.key(Path(self.rows[-1]['path']), segmentation, settings)
+        pieces, _ = pitch.start('idle', key, segmentation, settings)
+        for future in pieces.values():
+            future.result(3)
+        with pitch._lock:
+            pitch._boards['idle'].touched = time.monotonic() - 91
+        server.service_actions()
+        self.assertNotIn('idle', pitch._boards)
 
     def test_filename_guess_and_board_normalization(self):
         self.assertEqual(lab.guess_numbers('2_06.png','2d'),dict(board_id='2',piece_id=6))

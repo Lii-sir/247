@@ -65,10 +65,7 @@ class PitchPreparations:
         with self._lock:
             if self._closed:
                 raise RuntimeError("验证台正在停止")
-            expired = [board for board, scan in self._boards.items()
-                       if now - scan.touched > 90 and all(future.done() for future in scan.pieces.values())]
-            for board in expired:
-                self._boards.pop(board)
+            self._expire_locked(now)
             scan = self._boards.get(board_id)
             if scan is not None and scan.key == key and any(not future.done() for future in scan.pieces.values()):
                 scan.touched = now
@@ -98,6 +95,16 @@ class PitchPreparations:
                 return None
             scan.touched = now
             return scan.pieces[piece_id]
+
+    def expire_pending(self):
+        with self._lock:
+            self._expire_locked(time.monotonic())
+
+    def _expire_locked(self, now):
+        expired = [board for board, scan in self._boards.items()
+                   if now - scan.touched > 90 and all(future.done() for future in scan.pieces.values())]
+        for board in expired:
+            self._boards.pop(board)
 
     @staticmethod
     def _prepare(scan, path, segmentation, settings):

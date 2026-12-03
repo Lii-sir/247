@@ -26,6 +26,13 @@ class ChipAnomalyRangeTests(unittest.TestCase):
         self.assertEqual(rules[0]["max"], rules[1]["min"])
         self.assertEqual(1.3, rules[1]["min"])
 
+    def test_normalized_disabled_feature_does_not_try_loading_models(self):
+        disabled = anomaly.validate_config(None)
+        self.assertEqual(disabled, anomaly.validate_config(disabled))
+        inspector = anomaly.ChipAnomalyInspector({**disabled, "device": "cpu"}, {})
+        self.assertFalse(inspector.enabled)
+        self.assertEqual({}, inspector.load())
+
     def test_former_gap_and_exact_boundaries_choose_expected_model(self):
         for ratio, expected in ((1.0, "chip_short"), (1.299999, "chip_short"),
                                 (1.3, "chip_short"), (np.nextafter(1.3, np.inf), "chip_long"),

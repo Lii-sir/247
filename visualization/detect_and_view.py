@@ -44,7 +44,6 @@ class ProtocolClient:
         except BaseException:
             self.log.close()
             raise
-        self.lines: queue.Queue[str | None] = queue.Queue()
         self.pending: dict[str, queue.Queue[dict | BaseException]] = {}
         self.pending_lock = threading.Lock()
         self.write_lock = threading.Lock()
@@ -62,7 +61,7 @@ class ProtocolClient:
                 try:
                     response = json.loads(line)
                 except json.JSONDecodeError:
-                    self.lines.put(line)
+                    self.log.write(line)
                     continue
                 request_id = response.get("request_id") if isinstance(response, dict) else None
                 if request_id:
@@ -74,11 +73,9 @@ class ProtocolClient:
                         except queue.Full:
                             pass  # Shutdown may have already notified this waiter.
                         continue
-                self.lines.put(response)
         finally:
             self._reader_done.set()
             self._fail_pending("Detection process exited before replying")
-            self.lines.put(None)
 
     def _fail_pending(self, message):
         with self.pending_lock:
@@ -119,16 +116,26 @@ class ProtocolClient:
         if isinstance(response, BaseException):
             raise response
         received = time.perf_counter()
-        with self.pending_lock:
-            self.timeline.append({
+        if value.get("cmd") in {"detect", "detect_2d_piece", "detect_3d_piece"}:
+            row = {
                 "cmd": value.get("cmd"), "stage": value.get("stage"),
                 "piece_id": value.get("piece_id"), "request_id": request_id,
                 "sent_ms": round((sent - self.started_at) * 1000, 2),
                 "received_ms": round((received - self.started_at) * 1000, 2),
                 "duration_ms": round((received - sent) * 1000, 2),
                 "ok": bool(response.get("ok")),
-            })
+            }
+            with self.pending_lock:
+                self.timeline.append(row)
         return response
+
+    def take_timings(self, request_ids):
+        """Transfer timing rows to their report and release them from the live client."""
+        ids = set(request_ids)
+        with self.pending_lock:
+            selected = [row for row in self.timeline if row["request_id"] in ids]
+            self.timeline[:] = [row for row in self.timeline if row["request_id"] not in ids]
+        return selected
 
     def close(self, *, force=False):
         with self._close_lock:

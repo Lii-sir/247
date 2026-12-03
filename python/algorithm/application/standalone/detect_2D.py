@@ -1,7 +1,6 @@
 """2D single-piece flow: circle crop, YOLO, bending and silver checks."""
 from __future__ import annotations
 
-import gc
 import io
 import time
 from contextlib import redirect_stdout
@@ -12,6 +11,7 @@ import cv2
 import numpy as np
 import torch
 
+from algorithm.runtime.cuda_cleanup import release_cuda_resources
 from algorithm.runtime.config import (
     DEFAULT_ALGORITHM_PARAMETERS,
     feature_parameters,
@@ -52,6 +52,8 @@ class Detect2D:
 
     def handle_init(self, req: Dict[str, Any]) -> Dict[str, Any]:
         start = time.perf_counter()
+        if self.model is not None or self.chip_anomaly_inspector is not None:
+            self.release()
         raw_model_paths = req.get("model_path")
         if isinstance(raw_model_paths, dict):
             self.model_paths = {
@@ -84,8 +86,7 @@ class Detect2D:
             anomaly_load_timings = self.chip_anomaly_inspector.load()
             warmup_timings = self._warmup_models()
         except Exception as exc:
-            self.model = None
-            self.chip_anomaly_inspector = None
+            self.release()
             return {"ok": False, "cmd": "init_algorithm", "stage": "2d", "error": str(exc),
                     "timings": {"total_init_ms": self.elapsed_ms(start)}, "model_load_timings": {}}
         return {"ok": True, "cmd": "init_algorithm", "stage": "2d",
@@ -199,6 +200,8 @@ class Detect2D:
         raw_chip_anomaly = feature_parameters(
             config, "chip_anomaly_2d", required=False
         )
+        if self.height_order is not None and "chip_anomaly_2d" not in self.defect_order:
+            raw_chip_anomaly = None
         self.chip_anomaly_config = chip_anomaly.validate_config(raw_chip_anomaly)
         if self.height_order is not None:
             require_configured_checks(self.defect_order, {
@@ -462,19 +465,19 @@ class Detect2D:
         return kept
 
     def handle_reload_defect_config(self, req):
-        try:
-            self._load_config(str(req.get("config_text") or ""))
-            self._validate_gpu_requirement()
-            return {"ok": True, "cmd": "reload_defect_config", "message": "2D config reloaded"}
-        except Exception as exc:
-            return {"ok": False, "cmd": "reload_defect_config", "error": str(exc)}
+        response = self.handle_init({
+            "config_text": req.get("config_text"),
+            "config_path": req.get("config_path") or self.config_path,
+            "model_path": dict(self.model_paths),
+        })
+        return {**response, "cmd": "reload_defect_config"}
 
     def release(self):
         self.model = None; self.model_path = None; self.model_paths = {}; self.config_path = None; self.config = {}; self.crop_config = {}; self.mask_config = {}; self.silver_config = {}; self.chip_alignment_config = {}; self.chip_anomaly_config = {"configured": False}; self._last_visualization = None
         if self.chip_anomaly_inspector is not None:
             self.chip_anomaly_inspector.release()
         self.chip_anomaly_inspector = None
-        gc.collect()
+        release_cuda_resources()
 
     @staticmethod
     def elapsed_ms(start):

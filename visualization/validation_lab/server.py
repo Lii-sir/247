@@ -216,17 +216,26 @@ class Runner:
             args = (Path(sys.executable), ROOT / "python/transport/bridge_server.py", self.folder / "python.log")
             self.client = self.client_factory(*args, **({"env_overrides": overrides} if overrides else {}))
             client = self.client
-        progress("初始化模型（首次需要加载CUDA模型）")
-        for req in ({"cmd": "init"}, request):
-            reply = client.request(req, 900)
-            if not reply.get("ok"):
-                raise RuntimeError(reply.get("error") or reply.get("message") or "模型初始化失败")
-            if req['cmd'] == 'init_algorithm':
-                self._startup_threading = reply.get('threading')
-        with self._state_lock:
-            if self._stopping.is_set():
-                raise RuntimeError("验证台正在停止")
-            self.fingerprint = fingerprint
+        try:
+            progress("初始化模型（首次需要加载CUDA模型）")
+            for req in ({"cmd": "init"}, request):
+                reply = client.request(req, 900)
+                if not reply.get("ok"):
+                    raise RuntimeError(reply.get("error") or reply.get("message") or "模型初始化失败")
+            with self._state_lock:
+                if self._stopping.is_set() or self.client is not client:
+                    raise RuntimeError("验证台正在停止或配置已切换")
+                self._startup_threading = reply.get("threading")
+                self.fingerprint = fingerprint
+        except BaseException:
+            with self._state_lock:
+                if self.client is client:
+                    self.client = self.fingerprint = self._startup_threading = None
+            try:
+                client.close(force=True)
+            except Exception:
+                pass  # Preserve the initialization error reported to the caller.
+            raise
         return dict(model_reused=False, process_pid=client.process.pid,
                     threading=self._startup_threading)
 
@@ -455,7 +464,7 @@ class Runner:
                 artifact_errors["piece-depth.png"] = f"深度预览保存失败：{exc}"
         with self._state_lock:
             ready_pieces = sorted(pid for pid, source in known.items() if source["ready"])
-        timeline = [row for row in client.timeline if row.get("request_id") == request_id]
+        timeline = client.take_timings((request_id,))
         envelope.update(response=reply, timeline=timeline,
                         submission=dict(submission_mode="manual", requests=timeline))
         (folder / "result.json").write_text(json.dumps(envelope, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -508,7 +517,7 @@ class Runner:
         envelope["title"] += (f" · 按间隔提交 {options['request_interval_ms']:g}ms"
                               if options["submission_mode"] == "paced" else " · 并发提交")
         self._add_product_to_report(envelope)
-        started, startup, client, timeline_start, release_sent = None, {}, None, 0, False
+        started, startup, client, release_sent = None, {}, None, False
         first_error = None
         try:
             if self._stopping.is_set():
@@ -557,7 +566,6 @@ class Runner:
             client = self.client
             if board_id in self._manual_boards:
                 self.release_manual(board_id)
-            timeline_start = len(client.timeline)
             progress("准备共享内存")
             with ExitStack() as stack, ThreadPoolExecutor(max_workers=min(len(images), 16)) as pool:
                 inputs = [(r, self.mapper(stack, Path(r["path"]), "2d", r["piece_id"])) for r in images]
@@ -663,7 +671,8 @@ class Runner:
             envelope["response"] = dict(ok=False, board_id=board_id, error=first_error or str(exc))
         finally:
             if client is not None:
-                envelope["timeline"] = client.timeline[timeline_start:]
+                envelope["timeline"] = client.take_timings(
+                    row["request_id"] for row in envelope["submission"]["requests"])
             envelope["submission"]["aborted"] = len(envelope["submission"]["requests"]) < envelope["submission"]["planned_count"]
             if client is not None and not release_sent and not self._stopping.is_set():
                 try:
@@ -799,6 +808,9 @@ class Server(ThreadingHTTPServer):
             self.runner.stop()
         finally:
             self.pool.shutdown(wait=True, cancel_futures=True)
+
+    def service_actions(self):
+        self.runner._pitch.expire_pending()
 
 
 def defaults(product=None):

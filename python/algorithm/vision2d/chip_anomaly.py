@@ -56,7 +56,7 @@ def model_threshold(value: Any, name: str) -> float | None:
 
 def validate_config(config: Dict[str, Any] | None) -> Dict[str, Any]:
     """Return the compact, validated production configuration."""
-    if config is None:
+    if config is None or (isinstance(config, dict) and config.get("configured") is False):
         return {
             "configured": False,
             "chip_class": "chip",

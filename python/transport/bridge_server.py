@@ -32,6 +32,7 @@ class AlgorithmServer:
         # Unified board algorithm is loaded only when it is initialized or used.
         self.board = None
         self.two_d = None
+        self._active_stage = None
         self.cpu_pool = None
         self.postprocess_pool = None
         self.silver_pool = None
@@ -81,21 +82,28 @@ class AlgorithmServer:
 
     def handle_init_algorithm(self, req: Dict[str, Any]) -> Dict[str, Any]:
         stage = str(req.get("stage", "")).lower()
+        if stage not in {"board", "2d"}:
+            return {"ok": False, "cmd": "init_algorithm", "stage": stage,
+                    "error": f"unsupported algorithm init stage: {stage or '<empty>'}"}
         try:
             config = load_runtime_config(
                 str(req.get("config_text") or ""),
                 str(req.get("config_path") or "") or None,
                 config_3d_path=str(req.get("config_3d_path") or "") or None,
             )
-            settings = self._thread_settings(config)
+            settings = self._thread_settings(config, stage=stage)
             if self.pipeline is not None and self.pipeline.has_pending:
                 raise RuntimeError("algorithm initialization requires an idle detector")
-            if self.pipeline is not None and stage in {"board", "2d"}:
+            if self.pipeline is not None:
                 # Idle terminal diagnostics refer to the previous model/config
                 # generation and must not survive model reinitialization.
                 self.pipeline.close()
+            self._active_stage = None
+            self._stop_cpu_processes()
             if stage == "board":
-                self._stop_cpu_processes()
+                if self.two_d is not None:
+                    self.two_d.release()
+                    self.two_d = None
                 board = timed_call("init_board_import_and_construct_ms", self.get_board)
                 configure_gpu_workers = getattr(board, "configure_gpu_worker_count", None)
                 if callable(configure_gpu_workers):
@@ -104,27 +112,28 @@ class AlgorithmServer:
                     raise ValueError("multiple GPU workers are supported only by the unified board detector")
                 response = board.handle_init(req)
                 if response.get("ok"):
-                    self._configure_thread_pools(settings, source="stage_config")
                     try:
+                        self._configure_thread_pools(settings, source="stage_config")
                         self._configure_cpu_processes(settings)
                     except Exception:
                         board.release()
                         raise
                     response["threading"] = self.threading_info
             elif stage == "2d":
-                if settings["gpu_workers"] > 1:
-                    raise ValueError("multiple GPU workers are supported only by the unified board detector")
+                if self.board is not None:
+                    self.board.release()
+                    self.board = None
+                self.pipeline = None
                 response = self.get_two_d().handle_init(req)
-            else:
-                return {
-                    "ok": False,
-                    "cmd": "init_algorithm",
-                    "stage": stage,
-                    "error": f"unsupported algorithm init stage: {stage or '<empty>'}",
-                }
             if response.get("ok") and stage != "board":
-                self._configure_thread_pools(settings, source="stage_config")
+                try:
+                    self._configure_thread_pools(settings, source="stage_config")
+                except Exception:
+                    self.two_d.release()
+                    raise
                 response["threading"] = self.threading_info
+            if response.get("ok"):
+                self._active_stage = stage
             return response
         except (OSError, RuntimeError, TypeError, ValueError) as exc:
             return {
@@ -161,7 +170,7 @@ class AlgorithmServer:
             raise ValueError(f"{name} must be a positive integer")
         return count
 
-    def _thread_settings(self, config: Dict[str, Any]) -> Dict[str, Any]:
+    def _thread_settings(self, config: Dict[str, Any], *, stage="board") -> Dict[str, Any]:
         values_2d = self._threading_parameters(config, "common_2d")
         values_3d = self._threading_parameters(config, "common_3d")
         budget = self._thread_count(
@@ -170,7 +179,7 @@ class AlgorithmServer:
         )
         if budget < 2:
             raise ValueError("worker_budget/BRIDGE_MAX_WORKERS must be at least 2")
-        gpu = self._thread_count(
+        gpu = 1 if stage == "2d" else self._thread_count(
             "gpu_workers",
             values_2d.get("gpu_workers", os.environ.get("BRIDGE_GPU_WORKERS", 1)),
         )
@@ -457,6 +466,9 @@ class AlgorithmServer:
             return self.get_board().handle_release_board(req)
 
         if cmd == "reload_defect_config":
+            if self._active_stage != "2d":
+                return {"ok": False, "cmd": cmd,
+                        "error": "reload_defect_config applies to standalone 2D only; use init_algorithm with stage=board to reload board configuration"}
             return self.get_two_d().handle_reload_defect_config(req)
 
         if cmd == "exit":
