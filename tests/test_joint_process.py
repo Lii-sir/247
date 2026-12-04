@@ -358,7 +358,7 @@ class JointProcessStructureTests(unittest.TestCase):
         groups = [set(server.threading_info[role+'_execution']['workers'][0]['cpu_ids'])
                   for role in ('registration','cpu_2d','joint_measurement')]
         groups.append(set(server.threading_info['main_cpu_ids']))
-        self.assertEqual([8,4,28,8], [len(group) for group in groups])
+        self.assertEqual([16,4,20,8], [len(group) for group in groups])
         self.assertTrue(set(server.threading_info['main_reserved_cpu_ids']).issubset(groups[-1]))
         self.assertEqual('cpu_2d',starts[0])
         for i, group in enumerate(groups):

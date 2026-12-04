@@ -156,7 +156,16 @@ def fit_platform_plane(
     if samples is None:
         samples = platform_samples(depth, config, roi_mask, exclude_mask)
     valid, roi_area, excluded_count = samples
-    ys, xs = np.nonzero(valid)
+    roi_source = np.asarray(roi_mask)
+    if roi_source.dtype == np.uint8 and roi_source.shape == valid.shape:
+        rx, ry, rw, rh = cv2.boundingRect(roi_source)
+        if rw and rh:
+            ys, xs = np.nonzero(valid[ry:ry + rh, rx:rx + rw])
+            ys, xs = ys + ry, xs + rx
+        else:
+            ys = xs = np.empty(0, dtype=np.intp)
+    else:
+        ys, xs = np.nonzero(valid)
     plane = _fit_plane_points(depth, xs, ys, config, "wire_platform")
     plane.update(roi_area_px=roi_area,
                  excluded_pixel_count=excluded_count, candidate_points=int(len(xs)))
@@ -207,13 +216,25 @@ def fit_chip_plane(
     chip_mask: np.ndarray,
     config: HeightConfig,
     exclude_mask: np.ndarray | None = None,
-    *, bounds=None,
+    *, bounds=None, mask_offset=None,
 ) -> Dict[str, Any] | None:
     """Fit the chip top plane from the aligned chip segmentation mask."""
-    source = np.broadcast_to(chip_mask, depth.shape)
-    binary = source if source.dtype == np.uint8 else (source > 0).astype(np.uint8)
-    x, y, width, height = cv2.boundingRect(binary) if bounds is None else bounds
+    if mask_offset is None:
+        source = np.broadcast_to(chip_mask, depth.shape)
+        binary = source if source.dtype == np.uint8 else (source > 0).astype(np.uint8)
+        mx, my = 0, 0
+        x, y, width, height = cv2.boundingRect(binary) if bounds is None else bounds
+    else:
+        source = np.asarray(chip_mask)
+        binary = source if source.dtype == np.uint8 else (source > 0).astype(np.uint8)
+        mx, my = int(mask_offset[0]), int(mask_offset[1])
+        if bounds is None:
+            rx, ry, width, height = cv2.boundingRect(binary)
+            x, y = mx + rx, my + ry
+        else:
+            x, y, width, height = bounds
     region = np.s_[y:y + height, x:x + width]
+    mask_region = np.s_[y - my:y - my + height, x - mx:x - mx + width]
     exclusion = None
     if exclude_mask is not None:
         exclusion = np.asarray(exclude_mask)
@@ -223,7 +244,7 @@ def fit_chip_plane(
             raise ValueError("exclude_mask must have the same shape as depth")
     if width * height < config.chip_min_valid_points:
         return None
-    mask = (binary[region] > 0) & _valid_depth(depth[region], config)
+    mask = (binary[mask_region] > 0) & _valid_depth(depth[region], config)
     if exclusion is not None:
         mask &= exclusion == 0
     ys, xs = np.nonzero(mask)
@@ -237,6 +258,7 @@ def fit_local_platform_plane(
     target_mask: np.ndarray,
     exclude_mask: np.ndarray,
     config: HeightConfig,
+    *, mask_offset=None,
 ) -> Dict[str, Any] | None:
     """Fit the platform in a ring around one solder joint.
 
@@ -246,12 +268,17 @@ def fit_local_platform_plane(
     depth = np.asarray(depth)
     source = np.asarray(target_mask)
     target = source if source.dtype == np.uint8 else (source > 0).astype(np.uint8)
-    if target.shape != depth.shape:
-        raise ValueError("target_mask must have the same shape as depth")
+    if mask_offset is None:
+        if target.shape != depth.shape:
+            raise ValueError("target_mask must have the same shape as depth")
+        mx, my = 0, 0
+    else:
+        mx, my = int(mask_offset[0]), int(mask_offset[1])
     exclusion = np.asarray(exclude_mask)
     if exclusion.shape != depth.shape:
         raise ValueError("exclude_mask must have the same shape as depth")
-    x, y, width, height = cv2.boundingRect(target)
+    rx, ry, width, height = cv2.boundingRect(target)
+    x, y = mx + rx, my + ry
     if width == 0 or config.platform_local_ring_px <= 0:
         return None
     radius = int(config.platform_local_ring_px)
@@ -261,7 +288,17 @@ def fit_local_platform_plane(
     margin = max(radius, inner_radius)
     x0, y0 = max(0, x - margin), max(0, y - margin)
     x1, y1 = min(depth.shape[1], x + width + margin), min(depth.shape[0], y + height + margin)
-    local_target = target[y0:y1, x0:x1]
+    if mask_offset is None:
+        local_target = target[y0:y1, x0:x1]
+    else:
+        local_target = np.zeros((y1 - y0, x1 - x0), dtype=np.uint8)
+        ov_x0, ov_y0 = max(x0, mx), max(y0, my)
+        ov_x1 = min(x1, mx + target.shape[1])
+        ov_y1 = min(y1, my + target.shape[0])
+        if ov_x0 < ov_x1 and ov_y0 < ov_y1:
+            local_target[ov_y0 - y0:ov_y1 - y0, ov_x0 - x0:ov_x1 - x0] = target[
+                ov_y0 - my:ov_y1 - my, ov_x0 - mx:ov_x1 - mx
+            ]
     outer = cv2.dilate(local_target, _ellipse_kernel(radius)) > 0
     inner = cv2.dilate(local_target, _ellipse_kernel(inner_radius)) > 0
     ring = (outer & ~inner & (exclusion[y0:y1, x0:x1] == 0)
@@ -278,10 +315,36 @@ def fit_local_platform_plane(
 def split_thin_mask(
     mask: np.ndarray,
     end_ratio: float,
-    *, bounds=None,
+    *, bounds=None, compact: bool = False,
 ) -> tuple[np.ndarray, list[np.ndarray]]:
     """Split the first/last principal-axis percentage into solder masks."""
     mask = np.asarray(mask)
+    if compact:
+        if bounds is None:
+            x, y, w, h = 0, 0, mask.shape[1], mask.shape[0]
+        else:
+            x, y, w, h = (int(v) for v in bounds)
+        ys_local, xs_local = np.nonzero(mask > 0)
+        if len(xs_local) < 3:
+            return np.zeros(mask.shape, dtype=np.uint8), []
+        points = np.column_stack((xs_local + x, ys_local + y)).astype(np.float64)
+        centered = points - points.mean(axis=0)
+        _, _, vectors = np.linalg.svd(centered, full_matrices=False)
+        projection = centered @ vectors[0]
+        low_edge, high_edge = float(projection.min()), float(projection.max())
+        end_length = (high_edge - low_edge) * end_ratio
+        low, high = low_edge + end_length, high_edge - end_length
+        middle_pixels = (projection > low) & (projection < high)
+        middle = np.zeros(mask.shape, dtype=np.uint8)
+        if np.any(middle_pixels):
+            middle[ys_local[middle_pixels], xs_local[middle_pixels]] = 255
+        solder = []
+        for selected in (projection <= low, projection >= high):
+            if np.any(selected):
+                part = np.zeros(mask.shape, dtype=np.uint8)
+                part[ys_local[selected], xs_local[selected]] = 255
+                solder.append(part)
+        return middle, solder
     x, y, w, h = bounds if bounds is not None else (0, 0, mask.shape[1], mask.shape[0])
     ys, xs = np.nonzero(mask[y:y+h, x:x+w] > 0)
     ys, xs = ys + y, xs + x
@@ -305,6 +368,38 @@ def split_thin_mask(
             part[ys[selected], xs[selected]] = 255
             solder.append(part)
     return middle, solder
+
+
+def dilate_local_mask(
+    mask: np.ndarray,
+    offset: tuple[int, int],
+    full_shape: tuple[int, int],
+    radius_px: int,
+) -> tuple[np.ndarray, tuple[int, int]]:
+    """Dilate a local mask window in piece coordinates without allocating full_shape."""
+    source = np.asarray(mask)
+    ox, oy = int(offset[0]), int(offset[1])
+    h, w = source.shape[:2]
+    if h == 0 or w == 0:
+        return np.zeros((0, 0), dtype=np.uint8), (ox, oy)
+    binary = (source > 0).astype(np.uint8) * 255 if source.dtype != np.uint8 else source
+    if radius_px <= 0:
+        return ((binary > 0).astype(np.uint8) * 255), (ox, oy)
+    full_h, full_w = int(full_shape[0]), int(full_shape[1])
+    dx0, dy0 = max(0, ox - radius_px), max(0, oy - radius_px)
+    dx1, dy1 = min(full_w, ox + w + radius_px), min(full_h, oy + h + radius_px)
+    if dx0 >= dx1 or dy0 >= dy1:
+        return np.zeros((0, 0), dtype=np.uint8), (dx0, dy0)
+    padded = np.zeros((dy1 - dy0, dx1 - dx0), dtype=np.uint8)
+    ov_x0, ov_y0 = max(dx0, ox), max(dy0, oy)
+    ov_x1, ov_y1 = min(dx1, ox + w), min(dy1, oy + h)
+    if ov_x0 < ov_x1 and ov_y0 < ov_y1:
+        padded[ov_y0 - dy0:ov_y1 - dy0, ov_x0 - dx0:ov_x1 - dx0] = (
+            binary[ov_y0 - oy:ov_y1 - oy, ov_x0 - ox:ov_x1 - ox] > 0
+        ).astype(np.uint8) * 255
+    if not np.any(padded):
+        return padded, (dx0, dy0)
+    return cv2.dilate(padded, _ellipse_kernel(radius_px)), (dx0, dy0)
 
 
 def dilate_mask(mask: np.ndarray, radius_px: int, *, bounds=None) -> np.ndarray:
@@ -535,31 +630,63 @@ def _fit_plane_points(
         if use_low_percentile
         else np.ones(total_points, dtype=bool)
     )
-    design_buffer = np.empty((total_points, 3), dtype=np.float64)
-    design_buffer[:, 2] = 1.0
+    u_buf = np.empty(total_points, dtype=np.float64)
+    v_buf = np.empty(total_points, dtype=np.float64)
+    w_buf = np.empty(total_points, dtype=np.float64)
     residual = np.empty(total_points, dtype=np.float64)
     kept_count = int(np.count_nonzero(keep))
-    design = design_buffer[:0]
+    last_mx = last_my = 0.0
     for _ in range(5):
         if kept_count < config.plane_min_valid_points:
             break
-        design = design_buffer[:kept_count]
         if kept_count == total_points:
-            design[:, 0] = xs
-            design[:, 1] = ys
-            kept_values = values
+            kept_xs, kept_ys, kept_values = xs, ys, values
         else:
-            design[:, 0] = xs[keep]
-            design[:, 1] = ys[keep]
+            kept_xs = xs[keep]
+            kept_ys = ys[keep]
             kept_values = values[keep]
-        coefficients = np.linalg.lstsq(design, kept_values, rcond=None)[0]
-        np.subtract(values, coefficients[0] * xs + coefficients[1] * ys + coefficients[2], out=residual)
+        # Solve centered 2x2 normal equations (mathematically equivalent to 3-column lstsq).
+        mx = float(kept_xs.mean())
+        my = float(kept_ys.mean())
+        mz = float(kept_values.mean())
+        last_mx, last_my = mx, my
+        u = u_buf[:kept_count]
+        v = v_buf[:kept_count]
+        w = w_buf[:kept_count]
+        np.subtract(kept_xs, mx, out=u)
+        np.subtract(kept_ys, my, out=v)
+        np.subtract(kept_values, mz, out=w)
+        s_xx = float(np.dot(u, u))
+        s_yy = float(np.dot(v, v))
+        s_xy = float(np.dot(u, v))
+        det = s_xx * s_yy - s_xy * s_xy
+        scale = s_xx * s_yy
+        if scale > 0.0 and det > 1e-12 * scale:
+            s_xz = float(np.dot(u, w))
+            s_yz = float(np.dot(v, w))
+            inv_det = 1.0 / det
+            a = (s_yy * s_xz - s_xy * s_yz) * inv_det
+            b = (s_xx * s_yz - s_xy * s_xz) * inv_det
+            c = mz - a * mx - b * my
+            coefficients = (a, b, c)
+        else:
+            design = np.column_stack((kept_xs, kept_ys, np.ones(kept_count, dtype=np.float64)))
+            solved = np.linalg.lstsq(design, kept_values, rcond=None)[0]
+            a, b, c = float(solved[0]), float(solved[1]), float(solved[2])
+            coefficients = (a, b, c)
+        np.multiply(xs, a, out=residual)
+        np.multiply(ys, b, out=u_buf)
+        residual += u_buf
+        residual += c
+        np.subtract(values, residual, out=residual)
         kept_residual = residual.copy() if kept_count == total_points else residual[keep]
         median = _median_1d_inplace(kept_residual)
         np.subtract(kept_residual, median, out=kept_residual)
         np.abs(kept_residual, out=kept_residual)
         mad = _median_1d_inplace(kept_residual)
-        next_keep = np.abs(residual - median) <= max(50.0, 4.4478 * mad)
+        np.subtract(residual, median, out=u_buf)
+        np.abs(u_buf, out=u_buf)
+        next_keep = u_buf <= max(50.0, 4.4478 * mad)
         if np.array_equal(next_keep, keep):
             break
         keep = next_keep
@@ -572,8 +699,8 @@ def _fit_plane_points(
         "valid_points": kept_count,
     }
     if name == "chip" and config.reference_mode == "roi_overlap":
-        # The last design matrix contains the points that produced the returned plane.
-        cx, cy = float(design[:, 0].mean()), float(design[:, 1].mean())
+        # The last kept set produced the returned plane; reuse its exact mean.
+        cx, cy = last_mx, last_my
         plane["fit_center_3d_local"] = {"x": cx, "y": cy}
         plane["representative_height_mm"] = (_evaluate_plane(plane, cx, cy) - config.gray_offset) * config.vertical_resolution_mm
     return plane

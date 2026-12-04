@@ -467,7 +467,7 @@ class DetectBoard(JointGeometry):
         circle_start = time.perf_counter()
         try:
             gray_image = None
-            if self.height_order != ():
+            if self.height_order != () and not defer_registration_masks:
                 gray_image = timed_call("cache_gray_image_ms", cv2.cvtColor, image, cv2.COLOR_BGR2GRAY)
             if gray_image is not None and "_stream_crop" not in self.__dict__:
                 crop, crop_box, circle, roi_boxes = timed_call(

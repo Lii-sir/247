@@ -39,7 +39,7 @@ from algorithm.vision3d.alignment.registration import (
 from algorithm.vision3d.depth.tilt_correction import correct_smartray_depth, production_pitch_parameters
 
 segment = importlib.import_module("algorithm.vision3d.depth.segment")
-VARIANTS = ("current", "baseline", "cache", "calibration", "multiscale", "budget")
+VARIANTS = ("current", "baseline", "cache", "calibration", "budget")
 
 
 def sha256(path):
@@ -84,15 +84,11 @@ def parameters(original, variant, profile=None):
         return values
     values.update(score_mode="full", cache_enabled=variant != "baseline",
                   calibration=dict(enabled=False, profile=None),
-                  multiscale=dict(enabled=False), maxfev=None, total_maxfev=None)
+                  maxfev=None, total_maxfev=None)
     if variant == "calibration":
         if profile is None:
             raise ValueError("calibration requires --profile from a verified registration or fitted initializer")
         values["calibration"] = dict(enabled=True, profile=copy.deepcopy(profile))
-    elif variant == "multiscale":
-        values["multiscale"] = dict(enabled=True, search_scale=0.5, search_maxiter=15,
-                                    refine_maxiter=10, search_maxfev=None, refine_maxfev=None,
-                                    refine_window_ratio=0.25)
     elif variant == "budget":
         values.update(maxfev=150, total_maxfev=150)
     return values
@@ -216,7 +212,7 @@ def summarize(groups, input_info):
         for row in group["rounds"][0]["pieces"]:
             references.setdefault((group["variant"], group["opencv_threads_actual"], row["piece_id"]), row)
     available = {group["variant"] for group in groups}
-    reference_variant = next(name for name in ("baseline", "current", "cache", "calibration", "multiscale", "budget") if name in available)
+    reference_variant = next(name for name in ("baseline", "current", "cache", "calibration", "budget") if name in available)
     output = []
     for group in groups:
         rows = [row for repeat in group["rounds"] for row in repeat["pieces"]]
@@ -248,7 +244,7 @@ def summarize(groups, input_info):
                            compute_mean_ms=stats([r.get("affine_score_compute_mean_ms") for r in results]),
                            cache_hit_rate=stats([r.get("affine_cache_hit_rate") for r in results]),
                            budget_exhausted_count=sum(bool((r.get("affine_budget") or {}).get("exhausted")) for r in results),
-                           fallback_count=sum(bool((r.get("affine_multiscale") or {}).get("fallback_used")) for r in results),
+                           fallback_count=0,
                            valid_count=sum(bool(r.get("affine_valid")) for r in results), count=len(rows),
                            error_count=sum(bool(row.get("error") or row.get("registration", {}).get("affine_error")) for row in rows),
                            max_reference_displacement_px=stats(differences)["maximum"],

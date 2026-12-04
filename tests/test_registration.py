@@ -38,7 +38,12 @@ class MaskMappingInputTests(unittest.TestCase):
                 actual = geometry._align_instances(instances, target, registration_data, crop)
             self.assertEqual(warp.call_count, 1)
             for a, b in zip(expected, actual):
-                np.testing.assert_array_equal(a["_mask_3d_array"], b["_mask_3d_array"])
+                ox, oy = b.get("_mask_3d_offset", (0, 0))
+                local_3d = b["_mask_3d_array"]
+                reconstructed = np.zeros(target, dtype=local_3d.dtype)
+                if local_3d.size:
+                    reconstructed[oy:oy + local_3d.shape[0], ox:ox + local_3d.shape[1]] = local_3d
+                np.testing.assert_array_equal(a["_mask_3d_array"], reconstructed)
                 self.assertEqual(a["mask_3d_local"], b["mask_3d_local"])
                 self.assertEqual(a["mask_2d"], b["mask_2d"])
 

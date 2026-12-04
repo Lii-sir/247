@@ -218,7 +218,7 @@ def build_flows():
     n('r-score','单次评分','原生warpAffine → 区域差异 → 惩罚',1,5,
       '由6参数生成缩小源→3D片局部仿射矩阵|full路径用原生warpAffine写入本片预分配目标缓冲，保持nearest与零边界|复用各评分框布尔缓冲，比较二值不一致比例|分区等权平均，不按区域面积再加权|加penalty_weight×[(kxy/shear_limit)²+(kyx/shear_limit)²]|可启用精确6参数缓存，仅保留标量和各区损失；各片各分辨率独立持有缓存及缓冲',pool='joint_measurement_process',src=(R,'refine_affine_registration'),times=('affine_score_total_ms',))
     n('r-powell','Powell方向搜索','单条优化链内串行依赖',1,6,
-      '依次沿各方向做有界线搜索|每次尝试参数都调用评分函数|后一方向使用前一方向更新后的参数|一轮可评分多次，maxiter不是评分次数|当前没有并行候选搜索；可选multiscale按低分辨率搜索→完整精修顺序执行，默认关闭',pool='joint_measurement_process',src=(R,'refine_affine_registration'))
+      '依次沿各方向做有界线搜索|每次尝试参数都调用评分函数|后一方向使用前一方向更新后的参数|一轮可评分多次，maxiter不是评分次数|当前没有并行候选搜索',pool='joint_measurement_process',src=(R,'refine_affine_registration'))
     n('r-stop','是否停止优化','改善足够小 / 迭代上限 / 数值异常',1,7,
       '整轮改善按ftol判定：2×(旧损失−新损失) ≤ ftol×(abs旧+abs新)+极小量|达到maxiter也停止|xtol用于方向搜索精度，不直接表示像素误差|maxfev可限制每级调用，total_maxfev限制总调用；均默认null，无毫秒超时|单级触边不自动回退；多级精修窗口触边会尝试原范围回退，总预算耗尽时明确记录未运行',pool='joint_measurement_process',kind='decision',src=(R,'refine_affine_registration'),params=('dynamic_affine_3d.parameters.maxiter','dynamic_affine_3d.parameters.xtol','dynamic_affine_3d.parameters.ftol'))
     n('r-verdict','完整评分与最终质量标记','独立于优化器停止状态',1,8,

@@ -27,25 +27,56 @@ def find_circle(image: np.ndarray, fixed_radius: int | None = None,
         gray = gray_image[search_y:search_y2, search_x:search_x2]
     else:
         gray = cv2.cvtColor(image[search_y:search_y2, search_x:search_x2], cv2.COLOR_BGR2GRAY)
-    search = cv2.GaussianBlur(gray, (9, 9), 2)
     candidates = []
     if fixed_radius:
         min_fixed = max(1, round(fixed_radius * (1 - radius_tolerance)))
         max_fixed = round(fixed_radius * (1 + radius_tolerance))
-    for param2, min_scale, max_scale in ((35, 0.10, 0.23), (28, 0.08, 0.30), (22, 0.06, 0.35)):
-        if fixed_radius:
-            min_radius, max_radius = min_fixed, max_fixed
-        else:
-            min_radius = max(20, int(height * min_scale))
-            max_radius = max(21, int(height * max_scale))
-        circles = cv2.HoughCircles(search, cv2.HOUGH_GRADIENT, dp=1.2,
-                                   minDist=max(80, int(height * 0.10)),
-                                   param1=100, param2=param2,
-                                   minRadius=min_radius, maxRadius=max_radius)
-        if circles is not None:
-            candidates.extend(np.rint(circles[0]).astype(int))
-        if candidates:
-            break
+
+    # Fast 0.25x downsampled Hough pass for large ROIs; falls back to full-res if nothing matches.
+    downscale = 0.25
+    can_downscale = (
+        search_width >= 800
+        and search_height >= 800
+        and (min_fixed * downscale >= 20 if fixed_radius else height * 0.10 * downscale >= 20)
+    )
+    if can_downscale:
+        small_w = max(1, round(search_width * downscale))
+        small_h = max(1, round(search_height * downscale))
+        small = cv2.resize(gray, (small_w, small_h), interpolation=cv2.INTER_AREA)
+        small_search = cv2.GaussianBlur(small, (5, 5), 1.0)
+        for param2, min_scale, max_scale in ((35, 0.10, 0.23), (28, 0.08, 0.30), (22, 0.06, 0.35)):
+            if fixed_radius:
+                min_radius = max(1, round(min_fixed * downscale))
+                max_radius = max(min_radius + 1, round(max_fixed * downscale))
+            else:
+                min_radius = max(20, int(height * min_scale * downscale))
+                max_radius = max(21, int(height * max_scale * downscale))
+            circles = cv2.HoughCircles(small_search, cv2.HOUGH_GRADIENT, dp=1.0,
+                                       minDist=max(20, int(height * 0.10 * downscale)),
+                                       param1=100, param2=param2,
+                                       minRadius=min_radius, maxRadius=max_radius)
+            if circles is not None:
+                scaled = np.asarray(circles[0], dtype=np.float64) / downscale
+                candidates.extend(np.rint(scaled).astype(int))
+            if candidates:
+                break
+
+    if not candidates:
+        search = cv2.GaussianBlur(gray, (9, 9), 2)
+        for param2, min_scale, max_scale in ((35, 0.10, 0.23), (28, 0.08, 0.30), (22, 0.06, 0.35)):
+            if fixed_radius:
+                min_radius, max_radius = min_fixed, max_fixed
+            else:
+                min_radius = max(20, int(height * min_scale))
+                max_radius = max(21, int(height * max_scale))
+            circles = cv2.HoughCircles(search, cv2.HOUGH_GRADIENT, dp=1.2,
+                                       minDist=max(80, int(height * 0.10)),
+                                       param1=100, param2=param2,
+                                       minRadius=min_radius, maxRadius=max_radius)
+            if circles is not None:
+                candidates.extend(np.rint(circles[0]).astype(int))
+            if candidates:
+                break
     if not candidates:
         raise RuntimeError("未检测到大圆 请检查圆检测参数或输入图像")
     candidates = np.asarray(candidates)

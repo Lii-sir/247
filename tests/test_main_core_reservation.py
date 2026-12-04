@@ -65,8 +65,8 @@ class MainCoreReservationTests(unittest.TestCase):
         groups['main']=set(info['main_cpu_ids'])
         self.assertEqual(set(range(8)),groups['main'])
         self.assertEqual(set(range(8,12)),groups['cpu_2d'])
-        self.assertEqual(set(range(12,18)),groups['registration'])
-        self.assertEqual(set(range(18,32)),groups['joint_measurement'])
+        self.assertEqual(set(range(12,22)),groups['registration'])
+        self.assertEqual(set(range(22,32)),groups['joint_measurement'])
         self.assertEqual(set(range(8)),set(info['main_reserved_cpu_ids']))
         self.assertEqual('cpu_2d',starts[0])
         for role,cpus in groups.items():

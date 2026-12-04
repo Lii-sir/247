@@ -145,13 +145,12 @@ class _InvalidChipGeometry(ValueError):
         self.reason = reason
 
 
-def rectified_chip_crop(
-    image: np.ndarray,
+def _rectified_chip_geometry(
     points: np.ndarray,
     padding: float,
     max_rotation_deg: float,
-) -> tuple[np.ndarray, float, float, np.ndarray, np.ndarray]:
-    """Perspective-rectify one chip using the same geometry as test_chip_crops.py."""
+) -> tuple[np.ndarray, int, int, float, float, np.ndarray, np.ndarray]:
+    """Compute chip rectification geometry without warping pixels yet."""
     rect = cv2.minAreaRect(points.astype(np.float32))
     (cx, cy), (rw, rh), angle = rect
     if rw <= 1 or rh <= 1:
@@ -176,6 +175,19 @@ def rectified_chip_crop(
         dtype=np.float32,
     )
     matrix = cv2.getPerspectiveTransform(source, destination)
+    return source, out_w, out_h, ratio, correction, corners, matrix
+
+
+def rectified_chip_crop(
+    image: np.ndarray,
+    points: np.ndarray,
+    padding: float,
+    max_rotation_deg: float,
+) -> tuple[np.ndarray, float, float, np.ndarray, np.ndarray]:
+    """Perspective-rectify one chip using the same geometry as test_chip_crops.py."""
+    _, out_w, out_h, ratio, correction, corners, matrix = _rectified_chip_geometry(
+        points, padding, max_rotation_deg
+    )
     crop = cv2.warpPerspective(
         image, matrix, (out_w, out_h), borderMode=cv2.BORDER_REPLICATE
     )
@@ -228,11 +240,10 @@ _UINT8_TO_FLOAT32 = np.arange(256, dtype=np.float32) / 255.0
 
 
 def _resize_chip_rgb(image_bgr: np.ndarray, image_size: int) -> np.ndarray:
-    rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
-    resized = Image.fromarray(rgb).resize(
-        (image_size, image_size), Image.Resampling.BILINEAR
-    )
-    return np.asarray(resized, dtype=np.uint8)
+    h, w = image_bgr.shape[:2]
+    interp = cv2.INTER_AREA if (h > image_size or w > image_size) else cv2.INTER_LINEAR
+    resized = cv2.resize(image_bgr, (image_size, image_size), interpolation=interp)
+    return cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
 
 
 def _tensor_from_resized_rgb(
@@ -629,6 +640,7 @@ class ChipAnomalyInspector:
         crop_box: Sequence[int],
         *,
         threshold: float | Dict[str, float] | None = None,
+        include_visualization: bool = False,
     ) -> Dict[str, Any]:
         """Run CPU-only contour, perspective rectification, and resize outside GPU locks."""
         if not self.enabled:
@@ -649,9 +661,8 @@ class ChipAnomalyInspector:
                 points = timed_call("efficientad_chip_contour_ms", _chip_contour_points,
                     instance["mask"], crop_box[:2], bounds=instance.get("_mask_bbox"),
                     compact=bool(instance.get("_mask_is_crop")))
-                crop, ratio, correction, corners, matrix = timed_call(
-                    "efficientad_chip_rectify_ms", rectified_chip_crop,
-                    image, points, self.config["padding_ratio"], self.config["max_rotation_deg"],
+                source, out_w, out_h, ratio, correction, corners, matrix = _rectified_chip_geometry(
+                    points, self.config["padding_ratio"], self.config["max_rotation_deg"],
                 )
             except _InvalidChipGeometry as error:
                 instance_id = int(instance.get("instance_id", 0))
@@ -666,12 +677,36 @@ class ChipAnomalyInspector:
             runtime_threshold = model_threshold(thresholds, model_name)
             if runtime_threshold is None:
                 runtime_threshold = model_threshold(self.config.get("threshold"), model_name)
+            image_size = int(predictor.image_size)
+            crop = None
             resized = None
-            if isinstance(predictor, _LoadedPredictor):
-                resized = timed_call("efficientad_preprocess_ms", _resize_chip_rgb, crop, predictor.image_size)
+            # When visualization is not needed and downscale factor is modest (<=1.5x),
+            # warp directly to (image_size, image_size) in one pass; otherwise warp + INTER_AREA resize.
+            if (not include_visualization and isinstance(predictor, _LoadedPredictor)
+                    and out_w <= image_size * 1.5 and out_h <= image_size * 1.5):
+                def _direct_warp_rgb():
+                    dst_sz = np.array(
+                        [[0, 0], [image_size - 1, 0], [image_size - 1, image_size - 1], [0, image_size - 1]],
+                        dtype=np.float32,
+                    )
+                    m_sz = cv2.getPerspectiveTransform(source, dst_sz)
+                    warped_bgr = cv2.warpPerspective(
+                        image, m_sz, (image_size, image_size),
+                        flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE,
+                    )
+                    return cv2.cvtColor(warped_bgr, cv2.COLOR_BGR2RGB)
+                resized = timed_call("efficientad_preprocess_ms", _direct_warp_rgb)
+            else:
+                crop = timed_call(
+                    "efficientad_chip_rectify_ms", cv2.warpPerspective,
+                    image, matrix, (out_w, out_h), borderMode=cv2.BORDER_REPLICATE,
+                )
+                if isinstance(predictor, _LoadedPredictor):
+                    resized = timed_call("efficientad_preprocess_ms", _resize_chip_rgb, crop, image_size)
             items.append({
                 "instance": instance,
                 "crop": crop,
+                "crop_shape": (out_h, out_w),
                 "resized": resized,
                 "ratio": ratio,
                 "correction": correction,
@@ -679,7 +714,7 @@ class ChipAnomalyInspector:
                 "matrix": matrix,
                 "model_rule": model_rule,
                 "model_name": model_name,
-                "image_size": int(predictor.image_size),
+                "image_size": image_size,
                 "runtime_threshold": runtime_threshold,
             })
         if not items:
@@ -741,6 +776,7 @@ class ChipAnomalyInspector:
         for item in plan["items"]:
             instance = item["instance"]
             crop = item["crop"]
+            crop_h, crop_w = item["crop_shape"] if "crop_shape" in item else crop.shape[:2]
             model_name = item["model_name"]
             model_rule = item["model_rule"]
             if "forward_result" in item:
@@ -752,7 +788,7 @@ class ChipAnomalyInspector:
             anomaly_boxes = []
             for box in artifacts["boxes"]:
                 crop_xyxy, polygon = _map_box_to_image(
-                    box, artifacts["response"].shape, crop.shape[:2], inverse
+                    box, artifacts["response"].shape, (crop_h, crop_w), inverse
                 )
                 anomaly_boxes.append({
                     "crop_xyxy": crop_xyxy,
@@ -768,7 +804,7 @@ class ChipAnomalyInspector:
                 ],
                 "rectification_angle_deg": float(item["correction"]),
                 "rectangle": np.rint(item["corners"]).astype(int).tolist(),
-                "rectified_size": [int(crop.shape[1]), int(crop.shape[0])],
+                "rectified_size": [int(crop_w), int(crop_h)],
                 "model_input_size": [item["image_size"], item["image_size"]],
                 "anomaly_boxes": anomaly_boxes,
                 **prediction,
@@ -817,7 +853,9 @@ class ChipAnomalyInspector:
         include_visualization: bool = False,
         threshold: float | Dict[str, float] | None = None,
     ) -> Dict[str, Any]:
-        plan = self.prepare_inspection(image, instances, crop_box, threshold=threshold)
+        plan = self.prepare_inspection(
+            image, instances, crop_box, threshold=threshold, include_visualization=include_visualization
+        )
         self.infer_prepared(plan)
         return self.finalize_inspection(plan, include_visualization=include_visualization)
 

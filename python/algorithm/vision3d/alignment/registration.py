@@ -396,7 +396,6 @@ def refine_affine_registration(
 
     result["affine_optimization_pipeline_ms"] = (time.perf_counter()-optimizer_started)*1000
     result["affine_stages"] = stages
-    result["affine_multiscale"] = search_info
     result["affine_budget"] = search_info.get("budget")
     result["affine_optimizer_ms"] = sum(stage["optimizer_ms"] for stage in stages)
     result["affine_function_evaluations"] = sum(stage["nfev"] for stage in stages)
@@ -704,16 +703,15 @@ _PROCESS_NATIVE_VALIDATED: bool | None = None
 class _AffineScore:
     """One image/one scoring resolution. Exact keys; no cross-image cache."""
     def __init__(self, source, target, rois, penalty_weight, shear_limit,
-                 *, score_mode="full", cache_enabled=False, ratios=(1.,1.,1.,1.), scale=1.):
+                 *, score_mode="full", cache_enabled=False):
         self.source, self.target, self.rois = source, target, rois
-        self.ratios, self.scale = ratios, scale
+        self.scale = 1.0
         self.penalty_weight, self.shear_limit = penalty_weight, shear_limit
         self.score_mode, self.cache_enabled = score_mode, cache_enabled
         self.grids = [_affine_roi_grid(box) for box in rois] if score_mode == "roi" else None
         self.targets = [target[y0:y1,x0:x1] for x0,y0,x1,y1 in rois]
-        # A scorer belongs to one piece/resolution and Powell calls it serially.
-        # Keep these private: different pieces and multiscale levels must not
-        # overwrite each other's warp or comparison output.
+        # A scorer belongs to one piece and Powell calls it serially.
+        # Keep these private so different pieces never share mutable buffers.
         self._warp_buffer = np.empty(target.shape, dtype=source.dtype) if score_mode == "full" else None
         self._difference_buffers = [np.empty(item.shape, dtype=np.bool_) for item in self.targets]
         self._matrix_buffer = np.zeros((2, 3), dtype=np.float64)
@@ -746,17 +744,8 @@ class _AffineScore:
             r0, r1 = matrix[0], matrix[1]
             m02 = cx_p - sx_p * 1000.0 - kxy_p * 400.0
             m12 = cy_p - kyx_p * 1000.0 - sy_p * 400.0
-            if self.ratios == (1., 1., 1., 1.):
-                r0[0], r0[1], r0[2] = sx_p, kxy_p, m02
-                r1[0], r1[1], r1[2] = kyx_p, sy_p, m12
-            else:
-                rsx, rsy, rtx, rty = self.ratios
-                r0[0] = (sx_p / rsx) * rtx
-                r0[1] = (kxy_p / rsy) * rtx
-                r0[2] = m02 * rtx
-                r1[0] = (kyx_p / rsx) * rty
-                r1[1] = (sy_p / rsy) * rty
-                r1[2] = m12 * rty
+            r0[0], r0[1], r0[2] = sx_p, kxy_p, m02
+            r1[0], r1[1], r1[2] = kyx_p, sy_p, m12
             zones = self._score_zones(matrix)
             penalty = self.penalty_weight * ((kxy_p / max(self.shear_limit, 1e-6)) ** 2
                                              + (kyx_p / max(self.shear_limit, 1e-6)) ** 2)
@@ -799,23 +788,6 @@ class _AffineScore:
             affine_score_total_ms=self.seconds*1000,affine_score_mean_ms=self.seconds*1000/max(1,self.calls),
             affine_score_compute_ms=self.compute_seconds*1000,
             affine_score_compute_mean_ms=self.compute_seconds*1000/max(1,self.misses))
-
-    def resized(self, scale):
-        if self.score_mode != "full":
-            raise ValueError("multiscale requires native full score_mode")
-        sh,sw = self.source.shape
-        th,tw = self.target.shape
-        ss = (max(1,round(sw*scale)),max(1,round(sh*scale)))
-        ts = (max(1,round(tw*scale)),max(1,round(th*scale)))
-        rx,ry = ts[0]/tw,ts[1]/th
-        rois = [(max(0,int(np.floor(x0*rx))),max(0,int(np.floor(y0*ry))),
-                 min(ts[0],int(np.ceil(x1*rx))),min(ts[1],int(np.ceil(y1*ry))))
-                for x0,y0,x1,y1 in self.rois]
-        if any(x1<=x0 or y1<=y0 for x0,y0,x1,y1 in rois):
-            raise ValueError("multiscale produced an empty scoring region")
-        return _AffineScore(cv2.resize(self.source,ss,interpolation=cv2.INTER_NEAREST),
-            cv2.resize(self.target,ts,interpolation=cv2.INTER_NEAREST),rois,self.penalty_weight,self.shear_limit,
-            cache_enabled=self.cache_enabled,ratios=(ss[0]/sw,ss[1]/sh,rx,ry),scale=scale)
 
 
 def _score_diagnostics(objectives):
@@ -903,75 +875,13 @@ def _run_affine_level(score, start, lower, upper, values, name, maxiter, *, maxf
 
 
 def _search_affine(full, start, coarse, lower, upper, values, initial_score):
-    settings = values.get("multiscale", {})
-    if settings is None:settings = {}
-    if not isinstance(settings,dict) or type(settings.get("enabled",False)) is not bool:
-        raise ValueError("dynamic_affine.multiscale must contain a boolean enabled")
-    enabled = settings.get("enabled",False)
-    info = dict(enabled=enabled,applied=False,fallback_used=False,fallback_reason=None,solution_source="full")
-    limit = _optional_evaluation_limit(values.get("maxfev"),"maxfev")
-    budget = dict(limit=_optional_evaluation_limit(values.get("total_maxfev"),"total_maxfev"),used=0)
-    stages,objectives = [],[full]
-    if not enabled:
-        optimized,stage = _run_affine_level(full,start,lower,upper,values,"full",values.get("maxiter",35),maxfev=limit,budget=budget)
-        stages.append(stage)
-        info["fatal_error"] = stage["error"]
-        info["budget"] = dict(budget,exhausted=budget["limit"] is not None and budget["used"]>=budget["limit"])
-        return optimized,stages,objectives,info
-    scale = float(settings.get("search_scale",.5))
-    ratio = float(settings.get("refine_window_ratio",.25))
-    if not np.isfinite(scale) or not 0 < scale < 1 or not np.isfinite(ratio) or not 0 < ratio <= 1:
-        raise ValueError("multiscale search_scale must be (0,1); refine_window_ratio must be (0,1]")
-    low = full.resized(scale)
-    objectives.append(low)
-    info.update(applied=True,solution_source="refine",search_scale=scale)
-    searched,search_stage = _run_affine_level(low,start,lower,upper,values,"search",settings.get("search_maxiter",15),
-        maxfev=settings.get("search_maxfev") if settings.get("search_maxfev") is not None else limit,budget=budget)
-    stages.append(search_stage)
-    reason = "search_error" if search_stage["error"] else None
-    candidate = np.asarray(searched.x,dtype=float)
-    refined = searched
-    candidates = [(float(initial_score),start.copy(),"initial")]
-    if not reason and np.isfinite(candidate).all() and np.all(candidate>=lower) and np.all(candidate<=upper):
-        search_stage["full_score_after"] = full(candidate)
-        radius = (upper-lower)*.5*ratio
-        fine_lower,fine_upper = np.maximum(lower,candidate-radius),np.minimum(upper,candidate+radius)
-        refined,refine_stage = _run_affine_level(full,candidate,fine_lower,fine_upper,values,
-            "refine",settings.get("refine_maxiter",10),
-            maxfev=settings.get("refine_maxfev") if settings.get("refine_maxfev") is not None else limit,budget=budget)
-        stages.append(refine_stage)
-        parameters = np.asarray(refined.x,dtype=float)
-        if refine_stage["error"] or not np.isfinite(parameters).all():
-            reason = "refine_error"
-        else:
-            after = full(parameters)
-            refine_stage["full_score_after"] = after
-            if np.isfinite(after):candidates.append((float(after),parameters.copy(),"refine"))
-            margin = np.maximum((upper-lower)*1e-3,float(values.get("xtol",1e-4))*2)
-            hit = ((parameters-fine_lower <= margin)&(fine_lower>lower+1e-12)) | ((fine_upper-parameters<=margin)&(fine_upper<upper-1e-12))
-            if not np.isfinite(after):reason="nonfinite_full_score"
-            elif after > initial_score+1e-12:reason="full_score_worse_than_initial"
-            elif after > float(values.get("max_score",.25)):reason="full_score_above_threshold"
-            elif np.any(hit):reason="refine_window_boundary"
-    elif not reason:
-        reason = "invalid_search_parameters"
-    if reason:
-        info.update(fallback_used=True,fallback_reason=reason)
-        refined,fallback_stage = _run_affine_level(full,coarse,lower,upper,values,"fallback",values.get("maxiter",35),maxfev=limit,budget=budget)
-        stages.append(fallback_stage)
-        if fallback_stage["skipped"]:
-            info.update(fallback_used=False,fallback_not_run="total_evaluation_budget_exhausted")
-        if fallback_stage["error"] and len(candidates) == 1:
-            info["fatal_error"] = fallback_stage["error"]
-        if not fallback_stage["error"] and np.isfinite(refined.x).all():
-            value = full(refined.x)
-            fallback_stage["full_score_after"] = value
-            if np.isfinite(value):candidates.append((float(value),np.asarray(refined.x).copy(),"fallback"))
-    # Retain the best of actual full-resolution candidate/seed checks. A low
-    # resolution loss is never compared with any full-resolution loss.
-    _,parameters,source = min(candidates,key=lambda item:item[0])
-    info["solution_source"] = source
-    info["budget"] = dict(budget,exhausted=budget["limit"] is not None and budget["used"]>=budget["limit"])
-    refined = OptimizeResult(x=parameters,nit=getattr(refined,"nit",0),nfev=getattr(refined,"nfev",0),
-        success=getattr(refined,"success",None),status=getattr(refined,"status",0),message=getattr(refined,"message","not reported"))
-    return refined,stages,objectives,info
+    limit = _optional_evaluation_limit(values.get("maxfev"), "maxfev")
+    budget = dict(limit=_optional_evaluation_limit(values.get("total_maxfev"), "total_maxfev"), used=0)
+    optimized, stage = _run_affine_level(
+        full, start, lower, upper, values, "full", values.get("maxiter", 35), maxfev=limit, budget=budget
+    )
+    info = dict(
+        fatal_error=stage["error"],
+        budget=dict(budget, exhausted=budget["limit"] is not None and budget["used"] >= budget["limit"]),
+    )
+    return optimized, [stage], [full], info

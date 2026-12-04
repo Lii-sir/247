@@ -64,13 +64,19 @@ class ReuseRolloutTests(unittest.TestCase):
                 for name in ('chip','wire_platform'):
                     expected=old_fit(depth,xs,ys,config,name,use_low_percentile=low)
                     actual=height._fit_plane_points(depth,xs,ys,config,name,use_low_percentile=low)
-                    self.assertEqual(actual,expected)
+                    self.assertEqual(actual['name'],expected['name'])
+                    self.assertEqual(actual['valid_points'],expected['valid_points'])
+                    np.testing.assert_allclose(actual['coefficients'],expected['coefficients'],rtol=1e-10,atol=1e-10)
+                    if 'fit_center_3d_local' in expected:
+                        self.assertEqual(actual['fit_center_3d_local'],expected['fit_center_3d_local'])
+                        self.assertAlmostEqual(actual['representative_height_mm'],expected['representative_height_mm'],places=10)
         depth=np.full((70,90),33000,np.uint16)
-        solve=np.linalg.lstsq
-        with patch.object(height.np.linalg,'lstsq',wraps=solve) as calls:
+        with patch.object(height,'_median_1d_inplace',wraps=height._median_1d_inplace) as calls:
             actual=height._fit_plane_points(depth,xs,ys,config,'chip',False)
-        self.assertEqual(calls.call_count,1)
-        self.assertEqual(actual,old_fit(depth,xs,ys,config,'chip',False))
+        self.assertEqual(calls.call_count,2)
+        expected=old_fit(depth,xs,ys,config,'chip',False)
+        self.assertEqual(actual['valid_points'],expected['valid_points'])
+        np.testing.assert_allclose(actual['coefficients'],expected['coefficients'],rtol=1e-10,atol=1e-10)
 
     def wire(self,kind='wire'):
         mask=np.zeros((100,150),np.uint8);mask[40:49,10:140]=255

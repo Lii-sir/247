@@ -26,7 +26,7 @@ def compare(first,second):
     rows=[]
     fields=('affine_function_evaluations','affine_warp_evaluations','affine_cache_hit_rate',
             'affine_optimizer_ms','affine_score_after','affine_zone_losses','affine_valid',
-            'affine_initialization','affine_multiscale','affine_budget')
+            'affine_initialization','affine_budget')
     for pid in sorted(a):
         left,lms=a[pid];right,rms=b[pid]
         row=dict(piece_id=pid,baseline_ms=lms,candidate_ms=rms,

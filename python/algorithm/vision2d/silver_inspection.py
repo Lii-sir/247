@@ -595,6 +595,161 @@ class _MaskUnionCache:
         return self.component_cache[key]
 
 
+def _outer_boxes_overlap(boxes: Sequence[Sequence[int]]) -> bool:
+    for i in range(len(boxes)):
+        ax1, ay1, ax2, ay2 = boxes[i]
+        for j in range(i + 1, len(boxes)):
+            bx1, by1, bx2, by2 = boxes[j]
+            if ax1 < bx2 and bx1 < ax2 and ay1 < by2 and by1 < ay2:
+                return True
+    return False
+
+
+def _disjoint_chip_components(instances: Sequence[Mapping[str, Any]], chip_class: str):
+    """Return exact CCL-ordered chip components without running full-crop CCL when instances are already single disjoint components."""
+    wanted = _key(chip_class)
+    chips = []
+    for item in instances:
+        if _key(str(item.get("class_name", ""))) != wanted:
+            continue
+        mask = item.get("mask")
+        bounds = item.get("_mask_bbox")
+        area = item.get("_mask_area_px")
+        if (not isinstance(mask, np.ndarray) or bounds is None or area is None
+                or item.get("_mask_binary_255") is not True):
+            return None
+        x, y, width, height = (int(v) for v in bounds)
+        if width <= 0 or height <= 0 or int(area) <= 0:
+            continue
+        first_row = mask[0] if item.get("_mask_is_crop") else mask[y, x:x + width]
+        if not np.any(first_row):
+            return None
+        first_x = x + int(np.argmax(first_row > 0))
+        chips.append(((y, first_x), (x, y, width, height), int(area)))
+    if not chips:
+        return None
+    # Verify pairwise 8-connected disjointness (bboxes separated by at least 1 empty pixel).
+    for i in range(len(chips)):
+        ax, ay, aw, ah = chips[i][1]
+        for j in range(i + 1, len(chips)):
+            bx, by, bw, bh = chips[j][1]
+            if ax <= bx + bw and bx <= ax + aw and ay <= by + bh and by <= ay + ah:
+                return None
+    chips.sort(key=lambda item: item[0])
+    return [(bounds, area) for _, bounds, area in chips]
+
+
+def _measure_chip_ring_strips(
+    chip_union: np.ndarray,
+    silver: np.ndarray,
+    occlusion: np.ndarray,
+    settings: ContinuitySettings,
+    chip_index: int,
+    component_bounds: tuple[int, int, int, int],
+    component_area_px: int,
+) -> dict[str, Any]:
+    """Fast strip-only path for include_masks=False when chip outer rings do not overlap."""
+    height, width = chip_union.shape
+    x1, y1, box_width, box_height = component_bounds
+    x2, y2 = x1 + box_width, y1 + box_height
+    distance = settings.outward_length_px
+    outer_x1, outer_x2 = max(0, x1 - distance), min(width, x2 + distance)
+    outer_y1, outer_y2 = max(0, y1 - distance), min(height, y2 + distance)
+
+    strips = (
+        (outer_y1, y1, outer_x1, outer_x2),
+        (y2, outer_y2, outer_x1, outer_x2),
+        (y1, y2, outer_x1, x1),
+        (y1, y2, x2, outer_x2),
+    )
+    ys_parts = []
+    xs_parts = []
+    sil_parts = []
+    occ_parts = []
+    for sy0, sy1, sx0, sx1 in strips:
+        if sy0 >= sy1 or sx0 >= sx1:
+            continue
+        sl = np.s_[sy0:sy1, sx0:sx1]
+        ring = ~chip_union[sl]
+        ry, rx = np.nonzero(ring)
+        if not ry.size:
+            continue
+        ys_parts.append(ry + sy0)
+        xs_parts.append(rx + sx0)
+        sil_parts.append(silver[sl][ry, rx])
+        occ_parts.append(occlusion[sl][ry, rx])
+    if not ys_parts:
+        raise ValueError(f"chip component {chip_index} has no valid outer ring")
+
+    yy = np.concatenate(ys_parts).astype(np.float64)
+    xx = np.concatenate(xs_parts).astype(np.float64)
+    is_silver = np.concatenate(sil_parts)
+    is_occlusion = np.concatenate(occ_parts)
+    is_covered = is_silver | is_occlusion
+
+    center = ((x1 + x2) / 2.0, (y1 + y2) / 2.0)
+    angles = (np.arctan2(yy - center[1], xx - center[0]) + 2 * np.pi) % (2 * np.pi)
+    indices = np.floor(angles / (2 * np.pi) * settings.sector_count).astype(np.int32)
+    ring_counts = np.bincount(indices, minlength=settings.sector_count)
+    silver_counts = np.bincount(indices[is_silver], minlength=settings.sector_count)
+    covered_counts = np.bincount(indices[is_covered], minlength=settings.sector_count)
+    occluded_counts = np.bincount(indices[is_occlusion], minlength=settings.sector_count)
+
+    sectors: list[dict[str, Any]] = []
+    covered_count = valid_count = ignored_count = missing_count = 0
+    for index in range(settings.sector_count):
+        ring_px = valid_px = int(ring_counts[index])
+        silver_px, occluded_px = int(silver_counts[index]), int(occluded_counts[index])
+        covered_px = int(covered_counts[index])
+        coverage = covered_px / valid_px if valid_px else None
+        visible_ratio = valid_px / ring_px if ring_px else 0.0
+        if valid_px < settings.min_valid_sector_px:
+            status = "insufficient"
+        else:
+            valid_count += 1
+            covered = (
+                covered_px >= settings.min_sector_silver_px
+                and coverage >= settings.min_sector_coverage
+            )
+            status = "covered" if covered else "missing"
+            if covered:
+                covered_count += 1
+            else:
+                missing_count += 1
+        sectors.append(
+            {
+                "chip_index": chip_index,
+                "index": index,
+                "angle_start_deg": index * 360 / settings.sector_count,
+                "angle_end_deg": (index + 1) * 360 / settings.sector_count,
+                "ring_px": ring_px,
+                "valid_px": valid_px,
+                "silver_px": silver_px,
+                "occluded_px": occluded_px,
+                "covered_px": covered_px,
+                "visible_ratio": visible_ratio,
+                "coverage": coverage,
+                "status": status,
+            }
+        )
+    ring_area_px = int(yy.size)
+    return {
+        "center_xy": center,
+        "chip_area_px": int(component_area_px),
+        "bbox_xyxy": [x1, y1, x2, y2],
+        "outer_bbox_xyxy": [outer_x1, outer_y1, outer_x2, outer_y2],
+        "ring_area_px": ring_area_px,
+        "silver_area_px": int(np.count_nonzero(is_silver)),
+        "occluded_area_px": int(np.count_nonzero(is_occlusion)),
+        "valid_area_px": ring_area_px,
+        "covered_sector_count": covered_count,
+        "valid_sector_count": valid_count,
+        "ignored_sector_count": ignored_count,
+        "missing_sector_count": missing_count,
+        "sectors": sectors,
+    }
+
+
 def _measure_chip_component(
     component: np.ndarray,
     chip_union: np.ndarray,
@@ -761,28 +916,55 @@ def measure_continuity(
         kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (diameter, diameter))
         occlusion = cv2.dilate(occlusion.astype(np.uint8), kernel) > 0
 
-    count, labels, stats, (label_x, label_y) = cache.components(settings.chip_class)
+    fast_chips = None if include_masks else _disjoint_chip_components(cache.instances, settings.chip_class)
+    use_strip_fast_path = False
+    if fast_chips is not None:
+        filtered = [(bounds, area) for bounds, area in fast_chips if area >= settings.min_chip_area_px]
+        if filtered:
+            dist = settings.outward_length_px
+            h_img, w_img = shape
+            outer_boxes = [
+                (max(0, x - dist), max(0, y - dist), min(w_img, x + bw + dist), min(h_img, y + bh + dist))
+                for (x, y, bw, bh), _ in filtered
+            ]
+            use_strip_fast_path = not _outer_boxes_overlap(outer_boxes)
+
     components: list[dict[str, Any]] = []
-    for label in range(1, count):
-        area = int(stats[label, cv2.CC_STAT_AREA])
-        if area < settings.min_chip_area_px:
-            continue
-        x, y, width, height = map(int, stats[label, :4])
-        components.append(
-            _measure_chip_component(
-                labels[y-label_y:y-label_y+height, x-label_x:x-label_x+width] == label,
-                chip,
-                silver,
-                occlusion,
-                settings,
-                len(components) + 1,
-                compact_masks=True,
-                include_masks=include_masks,
-                component_origin=(x, y),
-                component_bounds=(x, y, width, height),
-                component_area_px=area,
+    if use_strip_fast_path:
+        for (x, y, width, height), area in filtered:
+            components.append(
+                _measure_chip_ring_strips(
+                    chip,
+                    silver,
+                    occlusion,
+                    settings,
+                    len(components) + 1,
+                    (x, y, width, height),
+                    area,
+                )
             )
-        )
+    else:
+        count, labels, stats, (label_x, label_y) = cache.components(settings.chip_class)
+        for label in range(1, count):
+            area = int(stats[label, cv2.CC_STAT_AREA])
+            if area < settings.min_chip_area_px:
+                continue
+            x, y, width, height = map(int, stats[label, :4])
+            components.append(
+                _measure_chip_component(
+                    labels[y-label_y:y-label_y+height, x-label_x:x-label_x+width] == label,
+                    chip,
+                    silver,
+                    occlusion,
+                    settings,
+                    len(components) + 1,
+                    compact_masks=True,
+                    include_masks=include_masks,
+                    component_origin=(x, y),
+                    component_bounds=(x, y, width, height),
+                    component_area_px=area,
+                )
+            )
     if not components:
         raise ValueError("no chip component reached min_chip_area_px")
     x0 = min(item["outer_bbox_xyxy"][0] for item in components)
@@ -808,12 +990,11 @@ def measure_continuity(
         valid_area_px = int(np.count_nonzero(counted[1] & ~counted[3]))
     else:
         chip_mask = ring_mask = silver_mask = occlusion_mask = missing_mask = None
-        if len(components) == 1:
-            single = components[0]
-            chip_area_px = single["chip_area_px"]
-            ring_area_px = single["ring_area_px"]
-            silver_area_px = single["silver_area_px"]
-            occluded_area_px = single["occluded_area_px"]
+        if use_strip_fast_path or len(components) == 1:
+            chip_area_px = sum(item["chip_area_px"] for item in components)
+            ring_area_px = sum(item["ring_area_px"] for item in components)
+            silver_area_px = sum(item["silver_area_px"] for item in components)
+            occluded_area_px = sum(item["occluded_area_px"] for item in components)
             valid_area_px = ring_area_px - occluded_area_px
         else:
             count_names = ("chip_mask", "ring_mask", "silver_mask", "occlusion_mask")

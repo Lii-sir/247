@@ -18,13 +18,14 @@ class FilledChipRegion:
     area: int
 
 
-def chip_region(mask, bounds=None, *, compact=False):
+def chip_region(mask, bounds=None, *, compact=False, mask_is_crop=False):
     binary = np.asarray(mask, dtype=np.uint8)
     x, y, width, height = cv2.boundingRect(binary) if bounds is None else bounds
     if compact:
         region = np.zeros((height, width), dtype=np.uint8)
         if width and height:
-            contours, _ = cv2.findContours(binary[y:y + height, x:x + width],
+            patch = binary if mask_is_crop else binary[y:y + height, x:x + width]
+            contours, _ = cv2.findContours(patch,
                                            cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
             cv2.drawContours(region, contours, -1, 255, cv2.FILLED)
         area = int(cv2.countNonZero(region)) if region.size else 0
@@ -38,19 +39,29 @@ def chip_region(mask, bounds=None, *, compact=False):
     return region
 
 
-def reference_chips(mask, platform, regions, bounds=None):
+def reference_chips(mask, platform, regions, bounds=None, *, mask_offset=(0, 0)):
     """Return chip IDs, () for the shared platform, or None for unknown ownership."""
     binary = mask if mask.dtype == np.uint8 else (mask > 0).astype(np.uint8)
-    x, y, width, height = cv2.boundingRect(binary) if bounds is None else bounds
-    end_x, end_y = min(binary.shape[1], x + width), min(binary.shape[0], y + height)
-    area = int(cv2.countNonZero(binary[y:end_y, x:end_x])) if width and height else 0
+    mx, my = int(mask_offset[0]), int(mask_offset[1])
+    if bounds is None:
+        rx, ry, width, height = cv2.boundingRect(binary)
+        x, y = mx + rx, my + ry
+    else:
+        x, y, width, height = (int(v) for v in bounds)
+    end_x = min(mx + binary.shape[1], x + width)
+    end_y = min(my + binary.shape[0], y + height)
+    area = (
+        int(cv2.countNonZero(binary[y - my:end_y - my, x - mx:end_x - mx]))
+        if width and height and x < end_x and y < end_y
+        else 0
+    )
     if not area:
         return None
     for left, top, right, bottom in platform:
         # Platform comparisons historically include right/bottom pixels.
         left, top = max(x, int(np.ceil(left))), max(y, int(np.ceil(top)))
         right, bottom = min(end_x, int(np.floor(right)) + 1), min(end_y, int(np.floor(bottom)) + 1)
-        if left < right and top < bottom and cv2.countNonZero(binary[top:bottom, left:right]):
+        if left < right and top < bottom and cv2.countNonZero(binary[top - my:bottom - my, left - mx:right - mx]):
             return ()
     overlaps = []
     for key, region in regions.items():
@@ -67,7 +78,7 @@ def reference_chips(mask, platform, regions, bounds=None):
         if left >= right or top >= bottom:
             continue
         overlap = int(np.count_nonzero(
-            (binary[top:bottom, left:right] != 0)
+            (binary[top - my:bottom - my, left - mx:right - mx] != 0)
             & (pixels[top-ry:bottom-ry, left-rx:right-rx] != 0)))
         if overlap:
             overlaps.append((key, overlap, pixel_count))

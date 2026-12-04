@@ -15,17 +15,37 @@ class MaskCoverage:
         min_left, min_top = shape[1], shape[0]
         max_right, max_bottom = 0, 0
         for instance in instances:
-            mask = np.asarray(instance.get("_mask_3d_array"), dtype=np.uint8)
-            if mask.shape != shape:
+            raw_mask = instance.get("_mask_3d_array")
+            if raw_mask is None:
                 continue
+            mask = np.asarray(raw_mask, dtype=np.uint8)
+            if mask.ndim != 2:
+                continue
+            mask_offset = instance.get("_mask_3d_offset")
+            if mask_offset is not None:
+                full_shape = instance.get("_mask_3d_shape")
+                if full_shape is not None and tuple(full_shape) != shape:
+                    continue
+                ox, oy = int(mask_offset[0]), int(mask_offset[1])
+            else:
+                if mask.shape != shape:
+                    continue
+                ox, oy = 0, 0
             bounds = (instance.get("mask_3d_local") or {}).get("bounding_box")
             if bounds is not None and not len(bounds):
                 continue
-            left, top, right, bottom = bounds if bounds is not None else (0, 0, shape[1], shape[0])
+            if bounds is not None:
+                left, top, right, bottom = (int(v) for v in bounds)
+            else:
+                left, top = ox, oy
+                right, bottom = ox + mask.shape[1], oy + mask.shape[0]
+            left, top = max(left, ox, 0), max(top, oy, 0)
+            right = min(right, ox + mask.shape[1], shape[1])
+            bottom = min(bottom, oy + mask.shape[0], shape[0])
             if left >= right or top >= bottom:
                 continue
             region = np.s_[top:bottom, left:right]
-            patch = mask[region]
+            patch = mask[top - oy:bottom - oy, left - ox:right - ox]
             self.counts[region] += patch > 0
             self.regions[instance.get("instance_id")].append(((left, top, right, bottom), patch))
             if left < min_left:

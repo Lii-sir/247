@@ -28,7 +28,7 @@ def run(payload):
         with timing_context(timings, phase="joint_measurement", **payload["metadata"], log=logs.append):
             with measure("joint_measurement_phase_ms"):
                 arrays, instances = unpack_shared_payload(
-                    payload, handles, compact_masks=False, label="joint shared-array"
+                    payload, handles, compact_masks=True, label="joint shared-array"
                 )
                 y1, y2 = int(payload["piece"]["y1"]), int(payload["piece"]["y2"])
                 if not 0 <= y1 < y2 <= arrays["depth"].shape[0]:

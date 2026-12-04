@@ -62,19 +62,34 @@ class CropMaskProjection:
         source_y.setflags(write=False)
         return cls(source_shape, transform, source_x, source_y)
 
-    def warp(self, mask, bounds):
-        """Return the full depth mask and the window containing its projected pixels."""
+    def warp_local(self, mask, bounds, *, compact: bool = False):
+        """Return only the projected local window mask and its (x0, y0) offset in depth space."""
         left, top, width, height = bounds
         right, bottom = left + width, top + height
         corners = np.array([[x - .5, y - .5, 1.] for x in (left, right) for y in (top, bottom)])
         projected = corners @ self.transform[:2].T
-        canvas = np.zeros(self.source_x.shape, dtype=np.uint8)
         # Include the nearest-neighbor half-pixel halo and rounding at its edges.
-        target_size = canvas.shape[::-1]
+        target_size = self.source_x.shape[::-1]
         x0, y0 = np.clip(np.floor(projected.min(axis=0)) - 2, 0, target_size).astype(int)
         x1, y1 = np.clip(np.ceil(projected.max(axis=0)) + 3, 0, target_size).astype(int)
+        if x0 >= x1 or y0 >= y1:
+            return np.zeros((0, 0), dtype=np.uint8), (int(x0), int(y0))
         window = np.s_[y0:y1, x0:x1]
         x, y = self.source_x[window], self.source_y[window]
         inside = (left <= x) & (x < right) & (top <= y) & (y < bottom)
-        canvas[window][inside] = mask[y[inside], x[inside]]
+        local = np.zeros((int(y1 - y0), int(x1 - x0)), dtype=np.uint8)
+        if compact:
+            local[inside] = mask[y[inside] - top, x[inside] - left]
+        else:
+            local[inside] = mask[y[inside], x[inside]]
+        return local, (int(x0), int(y0))
+
+    def warp(self, mask, bounds, *, compact: bool = False):
+        """Return the full depth mask and the window containing its projected pixels."""
+        local, (x0, y0) = self.warp_local(mask, bounds, compact=compact)
+        canvas = np.zeros(self.source_x.shape, dtype=np.uint8)
+        y1, x1 = y0 + local.shape[0], x0 + local.shape[1]
+        window = np.s_[y0:y1, x0:x1]
+        if local.size:
+            canvas[window] = local
         return canvas, window, (int(x0), int(y0))
