@@ -51,6 +51,8 @@ class SharedBoardInputs:
         self._key_locks = {}
         errors = []
         for handle, descriptor, identity in blocks.values():
+            if handle is None:
+                continue
             try:
                 handle.close()
             except Exception as error:
@@ -64,6 +66,13 @@ class SharedBoardInputs:
                     errors.append(error)
         if errors:
             raise RuntimeError("registration shared-memory cleanup failed: "+str(errors[0]))
+
+    def register_external(self, key, descriptor):
+        """Register a caller-owned SharedMemory descriptor (never unlinked on cleanup)."""
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("board shared inputs have been released")
+            self._blocks[key] = (None, dict(descriptor), None)
 
     def prepare(self, piece_id, gray, mask, depth):
         return self.prepare_named(dict(depth=depth, gray=gray, mask=mask),
@@ -111,7 +120,7 @@ class SharedBoardInputs:
                             handle.unlink()
                         raise
                 handle, descriptor, identity = existing
-                if identity != id(source):
+                if handle is not None and identity != id(source):
                     raise ValueError("registration shared inputs changed within a board generation")
                 result[name] = descriptor
         return result

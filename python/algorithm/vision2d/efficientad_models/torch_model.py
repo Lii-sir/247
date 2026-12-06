@@ -55,6 +55,7 @@ class InferenceBatch(NamedTuple):
     anomaly_map: torch.Tensor
 
 logger = logging.getLogger(__name__)
+_IMAGENET_NORM_CACHE: dict[tuple[torch.device, torch.dtype], tuple[torch.Tensor, torch.Tensor]] = {}
 
 
 def imagenet_norm_batch(x: torch.Tensor) -> torch.Tensor:
@@ -75,8 +76,13 @@ def imagenet_norm_batch(x: torch.Tensor) -> torch.Tensor:
             - Green channel: mean=0.456, std=0.224
             - Blue channel: mean=0.406, std=0.225
     """
-    mean = torch.tensor([0.485, 0.456, 0.406])[None, :, None, None].to(x.device)
-    std = torch.tensor([0.229, 0.224, 0.225])[None, :, None, None].to(x.device)
+    key = (x.device, x.dtype)
+    cached = _IMAGENET_NORM_CACHE.get(key)
+    if cached is None:
+        mean = torch.tensor([0.485, 0.456, 0.406], device=x.device, dtype=x.dtype)[None, :, None, None]
+        std = torch.tensor([0.229, 0.224, 0.225], device=x.device, dtype=x.dtype)[None, :, None, None]
+        _IMAGENET_NORM_CACHE[key] = cached = (mean, std)
+    mean, std = cached
     return (x - mean) / std
 
 

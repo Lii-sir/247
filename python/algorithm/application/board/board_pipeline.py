@@ -555,6 +555,9 @@ class BoardPipeline:
                 try:
                     started = time.perf_counter()
                     timings = PipelineTimings({}, origin=job.started, timeline={})
+                    if isinstance(depth, dict) and depth.get("_external_shm"):
+                        job.registration_inputs.register_external("depth", depth["descriptor"])
+                        depth = None
                     inputs = JointSharedInputs(job.registration_inputs, state.mask_inputs[piece_id])
                     pending = self._submit_joint(state, job.geometry, entry, depth, job.correction,
                                                  inputs, timings, job.request.get("request_id"))
@@ -562,9 +565,31 @@ class BoardPipeline:
                 except Exception as exc:
                     fail(exc, terminal=True)
 
+        use_external_depth = (
+            getattr(self.detector, "registration_process", None) is not None
+            and getattr(self.detector, "joint_measurement_process", None) is not None
+            and type(self.detector).__name__ == "DetectBoard"
+            and "_read_3d" not in self.detector.__dict__
+            and isinstance(job.request.get("shm_name"), str)
+        )
+        if use_external_depth:
+            def read_depth_fn(req):
+                from multiprocessing.shared_memory import SharedMemory
+                from transport.depth_input import validate_depth_input
+                name, size, width, height = validate_depth_input(req)
+                handle = SharedMemory(name=name)
+                try:
+                    if handle.size < size:
+                        raise ValueError("shared depth buffer is smaller than data_size")
+                finally:
+                    handle.close()
+                return dict(_external_shm=True, descriptor=dict(name=name, dtype="<u2", shape=[height, width]))
+        else:
+            read_depth_fn = self.detector._read_3d
+
         try:
             self._submit_timed(self.cpu_pool, "depth", job.timings, state.board_id, piece_id,
-                               job.request.get("request_id"), self.detector._read_3d,
+                               job.request.get("request_id"), read_depth_fn,
                                job.request, state=state).add_done_callback(decoded)
         except Exception as exc:
             fail(exc, terminal=True)

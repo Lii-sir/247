@@ -531,6 +531,64 @@ class _LoadedPredictor:
             "score_pool_kernel": score_pool_kernel,
         }
 
+    def forward_resized_batch(
+        self,
+        resized_rgbs: list[np.ndarray],
+        thresholds: list[float | Dict[str, float] | None],
+        *,
+        score_mode: str | None = None,
+        score_pool_kernel: int | None = None,
+    ) -> list[Dict[str, Any]]:
+        if len(resized_rgbs) == 1:
+            return [self.forward_resized(
+                resized_rgbs[0], score_mode=score_mode,
+                score_pool_kernel=score_pool_kernel, threshold=thresholds[0],
+            )]
+        active_mode = score_mode or self.config.get("score_mode")
+        pool_top = str(active_mode or "").strip().casefold() in {"pool+top", "pool-top", "pooltop"}
+        resolved_thresholds = []
+        for thr in thresholds:
+            runtime_threshold = model_threshold(thr, self.name)
+            if runtime_threshold is None:
+                runtime_threshold = model_threshold(self.config.get("threshold"), self.name)
+            effective_threshold = _effective_threshold(self.calibration, pool_top, runtime_threshold)
+            resolved_thresholds.append((runtime_threshold, effective_threshold))
+        with self._lock, torch.inference_mode():
+            def _to_batch():
+                stacked = np.stack([np.ascontiguousarray(img) for img in resized_rgbs], axis=0)
+                if self.device.type == "cuda" and self._cuda_lut is not None:
+                    u8 = torch.from_numpy(stacked).to(self.device)
+                    return self._cuda_lut[u8.to(torch.int32)].permute(0, 3, 1, 2).contiguous()
+                chw = np.ascontiguousarray(np.transpose(_UINT8_TO_FLOAT32[stacked], (0, 3, 1, 2)))
+                return torch.from_numpy(chw).to(self.device)
+            tensor = timed_call("efficientad_h2d_ms", _to_batch)
+            if cuda_sync_enabled() and self.device.type == "cuda":
+                timed_call("efficientad_cuda_before_ms", torch.cuda.synchronize, self.device)
+            prediction = timed_call("efficientad_forward_enqueue_ms", self.model, tensor)
+            if cuda_sync_enabled() and self.device.type == "cuda":
+                timed_call("efficientad_cuda_after_ms", torch.cuda.synchronize, self.device)
+            outputs = []
+            for idx, (runtime_threshold, effective_threshold) in enumerate(resolved_thresholds):
+                amap = prediction.anomaly_map[idx:idx + 1]
+                scores, response, binary, active_scales = timed_call(
+                    "efficientad_score_and_response_ms", _scores_and_response,
+                    amap, self.calibration, self.config,
+                    score_mode, score_pool_kernel, runtime_threshold,
+                    denom_cache=self._denom_cache,
+                )
+                outputs.append({
+                    "scores": scores,
+                    "response": response,
+                    "binary": binary,
+                    "active_scales": active_scales,
+                    "effective_threshold": effective_threshold,
+                    "runtime_threshold": runtime_threshold,
+                    "pool_top": pool_top,
+                    "score_mode": score_mode,
+                    "score_pool_kernel": score_pool_kernel,
+                })
+        return outputs
+
     def finalize_forward(self, forward_result: Dict[str, Any]) -> tuple[Dict[str, Any], Dict[str, Any]]:
         scores = forward_result["scores"]
         binary = forward_result["binary"]
@@ -735,30 +793,40 @@ class ChipAnomalyInspector:
         return {"items": items, "skipped": skipped}
 
     def infer_prepared(self, plan: Dict[str, Any]) -> None:
-        """Execute only the GPU forward/scoring pass for prepared chips."""
+        """Execute only the GPU forward/scoring pass for prepared chips, batching same-model chips."""
         if "ready_output" in plan:
             return
+        batched: Dict[str, list[Dict[str, Any]]] = {}
+        legacy_items: list[Dict[str, Any]] = []
         for item in plan["items"]:
             model_name = item["model_name"]
             predictor = self.predictors.get(model_name)
             if predictor is None:
                 raise RuntimeError(f"EfficientAD model {model_name!r} is not loaded")
             if isinstance(predictor, _LoadedPredictor) and item["resized"] is not None:
-                item["forward_result"] = timed_call(
-                    "efficientad_chip_predict_ms", predictor.forward_resized,
-                    item["resized"],
-                    score_mode=self.config.get("score_mode"),
-                    score_pool_kernel=self.config.get("score_pool_kernel"),
-                    threshold=item["runtime_threshold"],
-                )
+                batched.setdefault(model_name, []).append(item)
             else:
-                item["legacy_result"] = timed_call(
-                    "efficientad_chip_predict_ms", predictor.predict,
-                    item["crop"],
-                    score_mode=self.config.get("score_mode"),
-                    score_pool_kernel=self.config.get("score_pool_kernel"),
-                    threshold=item["runtime_threshold"],
-                )
+                legacy_items.append(item)
+        for model_name, group in batched.items():
+            predictor = self.predictors[model_name]
+            results = timed_call(
+                "efficientad_chip_predict_ms", predictor.forward_resized_batch,
+                [it["resized"] for it in group],
+                [it["runtime_threshold"] for it in group],
+                score_mode=self.config.get("score_mode"),
+                score_pool_kernel=self.config.get("score_pool_kernel"),
+            )
+            for item, forward_result in zip(group, results):
+                item["forward_result"] = forward_result
+        for item in legacy_items:
+            predictor = self.predictors[item["model_name"]]
+            item["legacy_result"] = timed_call(
+                "efficientad_chip_predict_ms", predictor.predict,
+                item["crop"],
+                score_mode=self.config.get("score_mode"),
+                score_pool_kernel=self.config.get("score_pool_kernel"),
+                threshold=item["runtime_threshold"],
+            )
 
     def finalize_inspection(
         self,

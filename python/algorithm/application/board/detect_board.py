@@ -475,7 +475,6 @@ class DetectBoard(JointGeometry):
                 )
             else:
                 crop, crop_box, circle, roi_boxes = timed_call("roi_prepare_ms", self._stream_crop, image)
-            crop = timed_call("roi_copy_ms", crop.copy)
             circle_crop_ms = self.elapsed_ms(circle_start)
             registration_mask = affine_source_mask = None
             if self.height_order != () and not defer_registration_masks:
@@ -503,6 +502,7 @@ class DetectBoard(JointGeometry):
     @staticmethod
     def release_prepared_2d(prepared):
         owner = prepared.pop("image_owner", None)
+        prepared.pop("crop", None)
         prepared.pop("image", None)
         prepared.pop("gray_image", None)
         if owner is not None:
@@ -597,6 +597,24 @@ class DetectBoard(JointGeometry):
         lock = prepared.get("reg_mask_lock")
         with (lock if lock is not None else nullcontext()):
             if prepared.get("registration_mask") is not None:
+                return
+            preview_scale = float((self.dynamic_affine_config or {}).get("preview_scale", 0.5))
+            if (prepared.get("gray_image") is None and preview_scale == 0.5
+                    and prepared["image"].ndim == 3 and prepared["image"].shape[2] == 3):
+                # Subsample 2x2 before BGR->Gray: 4x fewer pixels, exact match for INTER_NEAREST 0.5x.
+                gray_half = timed_call(
+                    "cache_gray_image_ms", cv2.cvtColor,
+                    prepared["image"][::2, ::2], cv2.COLOR_BGR2GRAY,
+                )
+                prepared["registration_mask"] = timed_call(
+                    "platform_mask_2d_ms", platform_mask_2d,
+                    prepared["image"], self.registration_config,
+                    gray_image=gray_half, gray_scale=0.5,
+                )
+                prepared["affine_source_mask"] = timed_call(
+                    "affine_source_mask_2d_ms", prepare_affine_source_mask,
+                    gray_half, self.dynamic_affine_config, already_scaled=True,
+                )
                 return
             gray = self._prepared_gray_image(prepared)
             prepared["registration_mask"] = timed_call(
@@ -870,6 +888,8 @@ class DetectBoard(JointGeometry):
                     pub["chip_rotation_2d"] = src.get("chip_alignment")
                     pub["chip_anomaly_2d"] = src.get("chip_anomaly_2d")
                     pub["is_ok"] = bool(src.get("is_ok", True))
+                    if isinstance(pub.get("mask_2d"), dict):
+                        src["_mask_2d_geometry"] = pub["mask_2d"]
         total_ms = self.elapsed_ms(start)
         checks = [bool(item.get("is_ok")) for item in instances]
         checks.extend(bool(item.get("is_ok")) for item in wire_roi_checks)

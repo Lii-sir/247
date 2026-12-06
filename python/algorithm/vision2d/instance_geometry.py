@@ -41,7 +41,7 @@ def share_instances(instances, inputs, *, arrays=None, cache_keys=None, cache_pr
         record = dict(fields={key: instance[key] for key in PUBLIC_INSTANCE_FIELDS if key in instance})
         if instance.get("_mask_binary_255") is True:
             record["fields"]["_mask_binary_255"] = True
-        for key in ("_mask_bbox", "_mask_area_px", "_mask_is_crop", "_mask_full_shape"):
+        for key in ("_mask_bbox", "_mask_area_px", "_mask_is_crop", "_mask_full_shape", "_mask_2d_geometry"):
             if key in instance:
                 record["fields"][key] = instance[key]
         mask = instance.get("mask")

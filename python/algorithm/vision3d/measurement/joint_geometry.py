@@ -160,7 +160,11 @@ class JointGeometry:
         )
         return {
             **instance,
-            "mask_2d": component_geometry(instance, crop_box[:2], epsilon=2.0, geometry=self._joint_ops._mask_geometry),
+            "mask_2d": (
+                instance["_mask_2d_geometry"]
+                if isinstance(instance.get("_mask_2d_geometry"), dict)
+                else component_geometry(instance, crop_box[:2], epsilon=2.0, geometry=self._joint_ops._mask_geometry)
+            ),
             "mask_3d_local": mask_3d_local,
             "_mask_2d_array": mask_2d_store,
             "_mask_2d_is_crop": mask_2d_is_crop,
@@ -228,7 +232,7 @@ class JointGeometry:
                         {"area_px": 0, "bounding_box": [], "contours": []}
                         if candidate_points == 0
                         else self._joint_ops._mask_geometry(
-                            local_sampling, offset=(rx, ry), epsilon=0.0
+                            local_sampling, offset=(rx, ry), epsilon=1.0
                         )
                     )
                 else:

@@ -312,6 +312,22 @@ def fit_local_platform_plane(
         return None
 
 
+def _principal_axis_2d(xs: np.ndarray, ys: np.ndarray) -> tuple[np.ndarray, float, float]:
+    """Closed-form principal eigenvector of a 2D point cloud (2x2 covariance)."""
+    xf = xs.astype(np.float64, copy=False)
+    yf = ys.astype(np.float64, copy=False)
+    mx = float(xf.mean())
+    my = float(yf.mean())
+    dx = xf - mx
+    dy = yf - my
+    sxx = float(np.dot(dx, dx))
+    syy = float(np.dot(dy, dy))
+    sxy = float(np.dot(dx, dy))
+    theta = 0.5 * float(np.arctan2(2.0 * sxy, sxx - syy))
+    vx, vy = float(np.cos(theta)), float(np.sin(theta))
+    return dx * vx + dy * vy, mx, my
+
+
 def split_thin_mask(
     mask: np.ndarray,
     end_ratio: float,
@@ -320,17 +336,10 @@ def split_thin_mask(
     """Split the first/last principal-axis percentage into solder masks."""
     mask = np.asarray(mask)
     if compact:
-        if bounds is None:
-            x, y, w, h = 0, 0, mask.shape[1], mask.shape[0]
-        else:
-            x, y, w, h = (int(v) for v in bounds)
         ys_local, xs_local = np.nonzero(mask > 0)
         if len(xs_local) < 3:
             return np.zeros(mask.shape, dtype=np.uint8), []
-        points = np.column_stack((xs_local + x, ys_local + y)).astype(np.float64)
-        centered = points - points.mean(axis=0)
-        _, _, vectors = np.linalg.svd(centered, full_matrices=False)
-        projection = centered @ vectors[0]
+        projection, _, _ = _principal_axis_2d(xs_local, ys_local)
         low_edge, high_edge = float(projection.min()), float(projection.max())
         end_length = (high_edge - low_edge) * end_ratio
         low, high = low_edge + end_length, high_edge - end_length
@@ -350,10 +359,7 @@ def split_thin_mask(
     ys, xs = ys + y, xs + x
     if len(xs) < 3:
         return np.zeros(mask.shape, dtype=np.uint8), []
-    points = np.column_stack((xs, ys)).astype(np.float64)
-    centered = points - points.mean(axis=0)
-    _, _, vectors = np.linalg.svd(centered, full_matrices=False)
-    projection = centered @ vectors[0]
+    projection, _, _ = _principal_axis_2d(xs, ys)
     low_edge, high_edge = float(projection.min()), float(projection.max())
     end_length = (high_edge - low_edge) * end_ratio
     low, high = low_edge + end_length, high_edge - end_length
@@ -618,7 +624,7 @@ def _fit_plane_points(
 ) -> Dict[str, Any]:
     if len(xs) < config.plane_min_valid_points:
         raise ValueError(f"{name} plane has too few valid pixels: {len(xs)}")
-    stride = max(1, len(xs) // 30000)
+    stride = max(1, len(xs) // 10000)
     xs_sub = xs[::stride]
     ys_sub = ys[::stride]
     values = depth[np.asarray(ys_sub, dtype=np.intp), np.asarray(xs_sub, dtype=np.intp)].astype(np.float64)
