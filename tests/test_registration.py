@@ -339,6 +339,58 @@ class AffineScoreTests(unittest.TestCase):
                 reconstructed[wy0:wy0 + patch_3d.shape[0], wx0:wx0 + patch_3d.shape[1]] = patch_3d
                 np.testing.assert_array_equal(reconstructed, full_expected)
 
+    def test_pattern_optimizer_rust_matches_python_exactly(self):
+        import os
+        from unittest.mock import patch
+
+        gray = np.zeros((480, 640), dtype=np.uint8)
+        cv2.rectangle(gray, (80, 60), (260, 200), 200, -1)
+        cv2.rectangle(gray, (320, 120), (560, 380), 200, -1)
+        cv2.circle(gray, (220, 340), 55, 200, -1)
+        true_m = np.array([[0.502, 0.001, 4.0], [-0.001, 0.498, -3.0]], dtype=np.float64)
+        target_bin = cv2.warpAffine((gray > 50).astype(np.uint8), true_m, (320, 240), flags=cv2.INTER_NEAREST)
+        depth = target_bin.astype(np.uint16) * 33000
+        coarse = {"scale": 0.5, "tx": 0.0, "ty": 0.0,
+                  "homography_2d_to_3d": [[0.5, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 1.0]]}
+        values = {
+            "optimizer": "pattern",
+            "preview_scale": 0.5,
+            "threshold_2d": 50,
+            "morphology_kernel_size": 1,
+            "rois": [[10, 10, 150, 110], [160, 40, 300, 200], [40, 120, 160, 220]],
+            "maxfev": 150,
+        }
+        rust_res = registration.refine_affine_registration(gray, depth, coarse, values)
+        with patch.dict(os.environ, {"YINXKJ_DISABLE_RUST_AFFINE": "1"}):
+            py_res = registration.refine_affine_registration(gray, depth, coarse, values)
+
+        self.assertEqual(rust_res["affine_optimizer"], "pattern")
+        self.assertEqual(py_res["affine_optimizer"], "pattern")
+        self.assertTrue(rust_res["affine_valid"])
+        self.assertLess(rust_res["affine_score_after"], rust_res["affine_score_before"])
+        self.assertEqual(rust_res["affine_function_evaluations"], py_res["affine_function_evaluations"])
+        self.assertAlmostEqual(rust_res["affine_score_after"], py_res["affine_score_after"], places=12)
+        np.testing.assert_allclose(rust_res["affine_matrix_2d_to_3d"], py_res["affine_matrix_2d_to_3d"], atol=1e-12)
+        if registration._PROCESS_NATIVE_VALIDATED:
+            self.assertGreater(rust_res["affine_rust_score_calls"], 0)
+
+    def test_pattern_optimizer_invalid_name_and_budget_cap(self):
+        gray = np.zeros((120, 160), dtype=np.uint8)
+        cv2.rectangle(gray, (20, 20), (140, 100), 200, -1)
+        depth = (cv2.resize((gray > 50).astype(np.uint8), (80, 60), interpolation=cv2.INTER_NEAREST)).astype(np.uint16) * 33000
+        coarse = {"scale": 0.5, "tx": 2.0, "ty": -1.0,
+                  "homography_2d_to_3d": [[0.5, 0.0, 2.0], [0.0, 0.5, -1.0], [0.0, 0.0, 1.0]]}
+        bad = registration.refine_affine_registration(
+            gray, depth, coarse, {"optimizer": "unknown", "rois": [[5, 5, 75, 55]]}
+        )
+        self.assertFalse(bad["affine_valid"])
+        self.assertIn("powell or pattern", bad["affine_error"])
+
+        capped = registration.refine_affine_registration(
+            gray, depth, coarse, {"optimizer": "pattern", "rois": [[5, 5, 75, 55]], "maxfev": 5}
+        )
+        self.assertLessEqual(capped["affine_function_evaluations"], 5)
+
 
 if __name__ == "__main__":
     unittest.main()

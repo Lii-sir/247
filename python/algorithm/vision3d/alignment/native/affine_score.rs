@@ -335,3 +335,247 @@ unsafe fn round_coordinate(value: __m128) -> i32 {
         { _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC },
     >(value, value))
 }
+
+#[inline]
+fn abs_f64(v: f64) -> f64 {
+    if v < 0.0 { -v } else { v }
+}
+
+#[inline]
+fn abs_f32(v: f32) -> f32 {
+    if v < 0.0 { -v } else { v }
+}
+
+/// Evaluate the exact 6-parameter affine loss (mean ROI mismatch + shear penalty)
+/// using the prebuilt block-mask tables. Returns `f64::INFINITY` if singular or out of range.
+#[inline]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn eval_pattern_candidate(
+    source: *const u8,
+    sw: i32,
+    sh: i32,
+    target: *const u8,
+    tw: i32,
+    tiles: *const u64,
+    target_masks: *const u64,
+    rois: *const i32,
+    areas: &[f64; 16],
+    roi_count: usize,
+    p: &[f64; 6],
+    penalty_weight: f64,
+    inv_shear_sq: f64,
+) -> f64 {
+    let sx = p[0];
+    let sy = p[1];
+    let kxy = p[2];
+    let kyx = p[3];
+    let cx = p[4];
+    let cy = p[5];
+    let m02 = cx - sx * 1000.0 - kxy * 400.0;
+    let m12 = cy - kyx * 1000.0 - sy * 400.0;
+    let det = sx * sy - kxy * kyx;
+    let inv_d = if abs_f64(det) > 1e-15 { 1.0 / det } else { 0.0 };
+    let a = sy * inv_d;
+    let b = -kxy * inv_d;
+    let d2 = -kyx * inv_d;
+    let e = sx * inv_d;
+    let c = -(a * m02 + b * m12);
+    let f = -(d2 * m02 + e * m12);
+    let inv = [a as f32, b as f32, c as f32, d2 as f32, e as f32, f as f32];
+    for &v in &inv {
+        if !v.is_finite() || abs_f32(v) > 8192.0 {
+            return f64::INFINITY;
+        }
+    }
+    let mut counts = [0u32; 16];
+    affine_blocks::score_affine_block_masks(
+        source,
+        sw,
+        sh,
+        target,
+        tw,
+        tiles,
+        target_masks,
+        inv.as_ptr(),
+        rois,
+        roi_count,
+        counts.as_mut_ptr(),
+    );
+    let mut sum_zones = 0.0f64;
+    for i in 0..roi_count {
+        sum_zones += (*counts.get_unchecked(i) as f64) / *areas.get_unchecked(i);
+    }
+    let mean_zone = sum_zones / (roi_count as f64);
+    let penalty = penalty_weight * ((kxy * kxy + kyx * kyx) * inv_shear_sq);
+    mean_zone + penalty
+}
+
+/// Run translation-first Hooke-Jeeves pattern search directly on the native AVX2 block-mask scorer.
+///
+/// # Safety
+/// All mask/tile/ROI buffers must match `build_affine_block_masks`. `start`, `lower`, `upper`,
+/// `steps`, and `out_params` must point to 6 `f64` elements. `out_score`, `out_evals`, and
+/// `out_iters` must be valid writable pointers. `roi_count` must be in `1..=16`.
+#[no_mangle]
+#[target_feature(enable = "avx2,fma")]
+pub unsafe extern "C" fn optimize_affine_pattern(
+    source: *const u8,
+    sw: i32,
+    sh: i32,
+    target: *const u8,
+    tw: i32,
+    tiles: *const u64,
+    target_masks: *const u64,
+    rois: *const i32,
+    roi_count: usize,
+    start: *const f64,
+    lower: *const f64,
+    upper: *const f64,
+    steps: *const f64,
+    penalty_weight: f64,
+    shear_limit: f64,
+    min_factor: f64,
+    max_evals: u32,
+    tol: f64,
+    iter_tol: f64,
+    initial_score: f64,
+    out_params: *mut f64,
+    out_score: *mut f64,
+    out_evals: *mut u32,
+    out_iters: *mut u32,
+) -> bool {
+    if roi_count == 0 || roi_count > 16 {
+        return false;
+    }
+    let mut areas = [1.0f64; 16];
+    for i in 0..roi_count {
+        let [x0, y0, x1, y1] = rois.add(i * 4).cast::<[i32; 4]>().read();
+        let area = ((x1 - x0) as f64) * ((y1 - y0) as f64);
+        if area <= 0.0 {
+            return false;
+        }
+        *areas.get_unchecked_mut(i) = area;
+    }
+    let lo = lower.cast::<[f64; 6]>().read();
+    let hi = upper.cast::<[f64; 6]>().read();
+    let st = steps.cast::<[f64; 6]>().read();
+    let mut x = start.cast::<[f64; 6]>().read();
+    for i in 0..6 {
+        if x[i] < lo[i] {
+            x[i] = lo[i];
+        } else if x[i] > hi[i] {
+            x[i] = hi[i];
+        }
+    }
+    let sl = if shear_limit > 1e-6 { shear_limit } else { 1e-6 };
+    let inv_shear_sq = 1.0 / (sl * sl);
+
+    let mut evals: u32 = 0;
+    let mut best = if initial_score.is_finite() {
+        initial_score
+    } else if max_evals > 0 {
+        evals += 1;
+        eval_pattern_candidate(
+            source, sw, sh, target, tw, tiles, target_masks, rois, &areas, roi_count,
+            &x, penalty_weight, inv_shear_sq,
+        )
+    } else {
+        f64::INFINITY
+    };
+
+    // Translation (cx, cy) first, then scale (sx, sy), then shear (kxy, kyx).
+    const ORDER: [usize; 6] = [4, 5, 0, 1, 2, 3];
+    let mut scale = 1.0f64;
+    let mut iters: u32 = 0;
+
+    while scale >= min_factor && evals < max_evals {
+        iters += 1;
+        let mut improved_any = false;
+        let mut base_x = x;
+        let base_best = best;
+
+        for &idx in &ORDER {
+            let step = *st.get_unchecked(idx) * scale;
+            if step <= 0.0 {
+                continue;
+            }
+            let orig = *x.get_unchecked(idx);
+            let hi_i = *hi.get_unchecked(idx);
+            let lo_i = *lo.get_unchecked(idx);
+            let xp = if orig + step > hi_i { hi_i } else { orig + step };
+            if xp != orig && evals < max_evals {
+                *x.get_unchecked_mut(idx) = xp;
+                evals += 1;
+                let vp = eval_pattern_candidate(
+                    source, sw, sh, target, tw, tiles, target_masks, rois, &areas, roi_count,
+                    &x, penalty_weight, inv_shear_sq,
+                );
+                if vp < best - tol {
+                    best = vp;
+                    improved_any = true;
+                    continue;
+                }
+                *x.get_unchecked_mut(idx) = orig;
+            }
+            let xm = if orig - step < lo_i { lo_i } else { orig - step };
+            if xm != orig && evals < max_evals {
+                *x.get_unchecked_mut(idx) = xm;
+                evals += 1;
+                let vm = eval_pattern_candidate(
+                    source, sw, sh, target, tw, tiles, target_masks, rois, &areas, roi_count,
+                    &x, penalty_weight, inv_shear_sq,
+                );
+                if vm < best - tol {
+                    best = vm;
+                    improved_any = true;
+                    continue;
+                }
+                *x.get_unchecked_mut(idx) = orig;
+            }
+        }
+
+        if improved_any && evals < max_evals {
+            while evals < max_evals {
+                let mut x_pat = [0.0f64; 6];
+                let mut same = true;
+                for i in 0..6 {
+                    let mut v = 2.0 * x[i] - base_x[i];
+                    if v < lo[i] {
+                        v = lo[i];
+                    } else if v > hi[i] {
+                        v = hi[i];
+                    }
+                    if v != x[i] {
+                        same = false;
+                    }
+                    x_pat[i] = v;
+                }
+                if same {
+                    break;
+                }
+                evals += 1;
+                let v_pat = eval_pattern_candidate(
+                    source, sw, sh, target, tw, tiles, target_masks, rois, &areas, roi_count,
+                    &x_pat, penalty_weight, inv_shear_sq,
+                );
+                if v_pat < best - tol {
+                    base_x = x;
+                    x = x_pat;
+                    best = v_pat;
+                } else {
+                    break;
+                }
+            }
+        }
+
+        if !improved_any || (base_best - best) < iter_tol {
+            scale *= 0.5;
+        }
+    }
+
+    out_params.cast::<[f64; 6]>().write(x);
+    out_score.write(best);
+    out_evals.write(evals);
+    out_iters.write(iters);
+    true
+}

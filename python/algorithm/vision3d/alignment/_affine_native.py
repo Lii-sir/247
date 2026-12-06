@@ -1,5 +1,5 @@
 """Windows x64 Rust backend for OpenCV 5 nearest-neighbor scoring and projection."""
-from ctypes import CDLL, c_bool, c_float, c_int16, c_int32, c_size_t, c_uint32, c_void_p
+from ctypes import CDLL, byref, c_bool, c_double, c_float, c_int16, c_int32, c_size_t, c_uint32, c_void_p
 from functools import lru_cache
 import os
 from pathlib import Path
@@ -38,8 +38,19 @@ def _load_library():
             batch.restype = None
         build_masks = getattr(library, "build_affine_block_masks", None)
         score_masks = getattr(library, "score_affine_block_masks", None)
+        using_block_masks = build_masks is not None and score_masks is not None
         blocks = _bind_block_kernels(build_masks, score_masks) or _load_block_counts()
-        return kernel, batch, blocks
+        pattern_opt = getattr(library, "optimize_affine_pattern", None) if using_block_masks else None
+        if pattern_opt is not None:
+            pattern_opt.argtypes = (
+                c_void_p, c_int32, c_int32, c_void_p, c_int32,
+                c_void_p, c_void_p, c_void_p, c_size_t,
+                c_void_p, c_void_p, c_void_p, c_void_p,
+                c_double, c_double, c_double, c_uint32, c_double, c_double, c_double,
+                c_void_p, c_void_p, c_void_p, c_void_p,
+            )
+            pattern_opt.restype = c_bool
+        return kernel, batch, blocks, pattern_opt
     except (AttributeError, OSError):
         return None
 
@@ -186,7 +197,7 @@ def make_scorer(source, target, rois):
     library = _load_library()
     if library is None:
         return None
-    kernel, batch, blocks = library
+    kernel, batch, blocks, pattern_opt = library
 
     source_height, source_width = source.shape
     source_buffer = np.empty(source.size + 3, dtype=np.uint8)
@@ -246,4 +257,29 @@ def make_scorer(source, target, rois):
         return tuple(kernel(source_ptr, source_width, source_height, target_ptr, target_width,
                             inv_ptr, box_ptr) / area for box_ptr, area in regions)
 
+    def optimize_pattern(start, lower, upper, steps, penalty_weight, shear_limit,
+                         min_factor, max_evals, tol, iter_tol, initial_score, _buffers=buffers):
+        if pattern_opt is None or score_blocks is None or len(areas) > 16:
+            return None
+        start_arr = np.ascontiguousarray(start, dtype=np.float64)
+        lower_arr = np.ascontiguousarray(lower, dtype=np.float64)
+        upper_arr = np.ascontiguousarray(upper, dtype=np.float64)
+        steps_arr = np.ascontiguousarray(steps, dtype=np.float64)
+        out_params = np.empty(6, dtype=np.float64)
+        out_score = c_double(0.0)
+        out_evals = c_uint32(0)
+        out_iters = c_uint32(0)
+        ok = pattern_opt(
+            source_ptr, source_width, source_height, target_ptr, target_width,
+            tiles_ptr, storage_ptr, roi_ptr, len(areas),
+            start_arr.ctypes.data, lower_arr.ctypes.data, upper_arr.ctypes.data, steps_arr.ctypes.data,
+            float(penalty_weight), float(shear_limit), float(min_factor),
+            int(max(0, max_evals)), float(tol), float(iter_tol), float(initial_score),
+            out_params.ctypes.data, byref(out_score), byref(out_evals), byref(out_iters),
+        )
+        if not ok:
+            return None
+        return out_params, float(out_score.value), int(out_evals.value), int(out_iters.value)
+
+    score.optimize_pattern = optimize_pattern
     return score

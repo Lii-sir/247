@@ -123,6 +123,7 @@
       "threshold_2d": 50
     },
     "parameters": {
+      "optimizer": "pattern",
       "score_mode": "full",
       "cache_enabled": true,
       "calibration": {
@@ -139,6 +140,7 @@
       ],
       "penalty_weight": 0.005,
       "maxiter": 35,
+      "maxfev": 300,
       "xtol": 0.0002,
       "ftol": 0.002
     }

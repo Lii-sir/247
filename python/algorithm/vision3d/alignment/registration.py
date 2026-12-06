@@ -57,18 +57,23 @@ class RegistrationConfig:
 
 
 def platform_mask_2d(image: np.ndarray, config: RegistrationConfig, *,
-                     gray_image: np.ndarray | None = None) -> np.ndarray:
+                     gray_image: np.ndarray | None = None,
+                     gray_scale: float = 1.0) -> np.ndarray:
     if image.ndim != 3 or image.shape[2] != 3:
         raise ValueError("2D registration image must be a BGR image")
     if gray_image is None:
         gray_image = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    elif gray_image.shape != image.shape[:2] or gray_image.dtype != np.uint8:
-        raise ValueError("2D registration grayscale must match the BGR image shape and uint8 dtype")
+        gray_scale = 1.0
+    elif gray_scale == 1.0:
+        if gray_image.shape != image.shape[:2] or gray_image.dtype != np.uint8:
+            raise ValueError("2D registration grayscale must match the BGR image shape and uint8 dtype")
+    elif gray_image.ndim != 2 or gray_image.dtype != np.uint8:
+        raise ValueError("2D registration grayscale must be a 2D uint8 array")
+    target_w = max(1, round(image.shape[1] * config.scale))
+    target_h = max(1, round(image.shape[0] * config.scale))
     small = cv2.resize(
         gray_image,
-        None,
-        fx=config.scale,
-        fy=config.scale,
+        (target_w, target_h),
         interpolation=cv2.INTER_AREA,
     )
     _, mask = cv2.threshold(small, config.threshold_2d, 255, cv2.THRESH_BINARY)
@@ -81,9 +86,28 @@ def platform_mask_2d(image: np.ndarray, config: RegistrationConfig, *,
     return cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
 
 
-def platform_mask_3d(depth_piece: np.ndarray, config: RegistrationConfig) -> np.ndarray:
+def platform_mask_3d(
+    depth_piece: np.ndarray,
+    config: RegistrationConfig,
+    *,
+    roi_only: bool = False,
+) -> np.ndarray:
     if depth_piece.ndim != 2 or depth_piece.size == 0:
         raise ValueError("3D registration piece must be a non-empty depth image")
+    if roi_only and config.morphology_kernel_size > 1:
+        x0, y0, x1, y1 = config.roi_3d
+        template_bottom = min(y1, depth_piece.shape[0] - 20)
+        if 0 <= x0 < x1 <= depth_piece.shape[1] and 0 <= y0 < template_bottom <= depth_piece.shape[0]:
+            pad = config.morphology_kernel_size // 2
+            px0, py0 = max(0, x0 - pad), max(0, y0 - pad)
+            px1 = min(depth_piece.shape[1], x1 + pad)
+            py1 = min(depth_piece.shape[0], template_bottom + pad)
+            local = (depth_piece[py0:py1, px0:px1] > 0).astype(np.uint8) * 255
+            kernel = np.ones((config.morphology_kernel_size, config.morphology_kernel_size), dtype=np.uint8)
+            closed = cv2.morphologyEx(local, cv2.MORPH_CLOSE, kernel)
+            mask = np.zeros(depth_piece.shape, dtype=np.uint8)
+            mask[y0:template_bottom, x0:x1] = closed[y0 - py0:template_bottom - py0, x0 - px0:x1 - px0]
+            return mask
     mask = (depth_piece > 0).astype(np.uint8) * 255
     if config.morphology_kernel_size <= 1:
         return mask
@@ -182,7 +206,7 @@ def register_platform_masks(
 
 
 def prepare_affine_source_mask(
-    image_2d_gray: np.ndarray, values: Dict[str, Any] | None = None
+    image_2d_gray: np.ndarray, values: Dict[str, Any] | None = None, *, already_scaled: bool = False
 ) -> np.ndarray | None:
     """Build the compact binary preview-scale 2D mask for affine registration."""
     values = values or {}
@@ -195,13 +219,16 @@ def prepare_affine_source_mask(
     kernel_size = int(values.get("morphology_kernel_size", 1))
     if kernel_size <= 0:
         return None
-    small = cv2.resize(
-        image_2d_gray,
-        None,
-        fx=preview_scale,
-        fy=preview_scale,
-        interpolation=cv2.INTER_NEAREST,
-    )
+    if already_scaled:
+        small = image_2d_gray
+    else:
+        small = cv2.resize(
+            image_2d_gray,
+            None,
+            fx=preview_scale,
+            fy=preview_scale,
+            interpolation=cv2.INTER_NEAREST,
+        )
     if small.dtype == np.uint8 and 0 <= threshold <= 255:
         _, source_mask = cv2.threshold(small, threshold, 1, cv2.THRESH_BINARY)
     else:
@@ -380,9 +407,10 @@ def refine_affine_registration(
     optimizer_calls_before = score.calls
     optimizer_started = time.perf_counter()
     stages, objectives = [], [score]
+    calibrated = initialization["source"] != "coarse"
     try:
         optimized, stages, objectives, search_info = _search_affine(
-            score, start, p0, lower, upper, values, initial_score)
+            score, start, p0, lower, upper, values, initial_score, calibrated=calibrated)
         if search_info.get("fatal_error"):
             raise ValueError(search_info["fatal_error"])
     except (ValueError, RuntimeError, FloatingPointError) as exc:
@@ -395,6 +423,7 @@ def refine_affine_registration(
         return result
 
     result["affine_optimization_pipeline_ms"] = (time.perf_counter()-optimizer_started)*1000
+    result["affine_optimizer"] = search_info.get("optimizer", "powell")
     result["affine_stages"] = stages
     result["affine_budget"] = search_info.get("budget")
     result["affine_optimizer_ms"] = sum(stage["optimizer_ms"] for stage in stages)
@@ -513,7 +542,10 @@ def register_arrays(
     )
     if isinstance(registration_config, dict):
         registration_config = RegistrationConfig.from_dict(registration_config)
-    mask = timed_call("platform_mask_3d_ms", make_mask, depth_piece, registration_config)
+    if make_mask is platform_mask_3d:
+        mask = timed_call("platform_mask_3d_ms", make_mask, depth_piece, registration_config, roi_only=True)
+    else:
+        mask = timed_call("platform_mask_3d_ms", make_mask, depth_piece, registration_config)
     coarse = timed_call("coarse_registration_ms", coarse_registration, mask_2d, mask, registration_config)
     context_shape = tuple(image_2d_shape) if image_2d_shape is not None else gray.shape
     context = affine_coordinate_context(context_shape, depth_piece.shape, correction)
@@ -874,13 +906,164 @@ def _run_affine_level(score, start, lower, upper, values, name, maxiter, *, maxf
     return optimized,stage
 
 
-def _search_affine(full, start, coarse, lower, upper, values, initial_score):
+def _pattern_search_python(score, start, lower, upper, steps, min_factor, max_evals, tol, iter_tol, initial_score):
+    x = np.clip(np.asarray(start, dtype=np.float64).copy(), lower, upper)
+    evals = 0
+    if np.isfinite(initial_score):
+        best = float(initial_score)
+    elif max_evals > 0:
+        best = float(score(x))
+        evals += 1
+    else:
+        best = float(np.inf)
+    order = (4, 5, 0, 1, 2, 3)
+    scale = 1.0
+    iters = 0
+    while scale >= min_factor and evals < max_evals:
+        iters += 1
+        improved_any = False
+        base_x = x.copy()
+        base_best = best
+        for idx in order:
+            step = steps[idx] * scale
+            if step <= 0.0:
+                continue
+            orig = x[idx]
+            xp = min(upper[idx], orig + step)
+            if xp != orig and evals < max_evals:
+                x[idx] = xp
+                vp = float(score(x))
+                evals += 1
+                if vp < best - tol:
+                    best = vp
+                    improved_any = True
+                    continue
+                x[idx] = orig
+            xm = max(lower[idx], orig - step)
+            if xm != orig and evals < max_evals:
+                x[idx] = xm
+                vm = float(score(x))
+                evals += 1
+                if vm < best - tol:
+                    best = vm
+                    improved_any = True
+                    continue
+                x[idx] = orig
+        if improved_any and evals < max_evals:
+            while evals < max_evals:
+                x_pat = np.clip(2.0 * x - base_x, lower, upper)
+                if np.array_equal(x_pat, x):
+                    break
+                v_pat = float(score(x_pat))
+                evals += 1
+                if v_pat < best - tol:
+                    base_x = x.copy()
+                    x = x_pat
+                    best = v_pat
+                else:
+                    break
+        if not improved_any or (base_best - best) < iter_tol:
+            scale *= 0.5
+    return x, best, evals, iters
+
+
+def _run_affine_pattern(score, start, lower, upper, values, name, *,
+                        initial_score, calibrated=False, maxfev=None, budget=None):
+    started = time.perf_counter()
+    before_stats = score.diagnostics()
+    calls_before = score.calls
+    error = None
+    limit = _optional_evaluation_limit(maxfev, "maxfev")
+    remaining = None if budget is None or budget["limit"] is None else max(0, budget["limit"] - budget["used"])
+    if remaining is not None:
+        limit = remaining if limit is None else min(limit, remaining)
+    default_cap = 120 if calibrated else 180
+    effective_max = default_cap if limit is None else min(default_cap, limit)
+    steps = (
+        np.asarray([0.002, 0.002, 0.002, 0.002, 2.0, 2.0], dtype=np.float64)
+        if calibrated
+        else np.asarray([0.006, 0.006, 0.006, 0.006, 8.0, 8.0], dtype=np.float64)
+    )
+    min_factor = 0.125 if calibrated else 0.03125
+    tol = 1e-5
+    iter_tol = 5e-5
+    skipped = effective_max == 0
+    if skipped:
+        optimized = OptimizeResult(x=start.copy(), fun=float(initial_score), nit=0, nfev=0, status=1,
+                                   success=False, message="total evaluation budget exhausted; stage not run")
+        observed_calls = 0
+    else:
+        native_res = None
+        native_fn = getattr(score._native_score, "optimize_pattern", None) if score._native_score is not None else None
+        if native_fn is not None and score._native_validated:
+            native_started = time.perf_counter()
+            native_res = native_fn(
+                start, lower, upper, steps, score.penalty_weight, score.shear_limit,
+                min_factor, effective_max, tol, iter_tol, initial_score,
+            )
+            native_elapsed = time.perf_counter() - native_started
+            if native_res is not None:
+                best_x, best_val, evals, iters = native_res
+                score.calls += evals
+                score.misses += evals
+                score.warps += evals
+                score.native_calls += evals
+                score.seconds += native_elapsed
+                score.compute_seconds += native_elapsed
+        if native_res is None:
+            best_x, best_val, evals, iters = _pattern_search_python(
+                score, start, lower, upper, steps, min_factor, effective_max, tol, iter_tol, initial_score
+            )
+        observed_calls = score.calls - calls_before
+        hit_limit = limit is not None and observed_calls >= limit
+        optimized = OptimizeResult(
+            x=np.asarray(best_x, dtype=np.float64).copy(),
+            fun=float(best_val),
+            nit=int(iters),
+            nfev=int(evals),
+            status=1 if hit_limit else 0,
+            success=not hit_limit,
+            message="evaluation budget exhausted" if hit_limit else "pattern search converged",
+        )
+    if budget is not None:
+        budget["used"] += observed_calls
+    exhausted = skipped or (limit is not None and observed_calls >= limit)
+    stage = dict(name=name, scale=score.scale, source_size=list(score.source.shape[::-1]),
+        target_size=list(score.target.shape[::-1]), nfev=int(getattr(optimized, "nfev", observed_calls)),
+        iterations=int(getattr(optimized, "nit", 0) or 0), optimizer_ms=(time.perf_counter() - started) * 1000,
+        success=bool(optimized.success), status=int(optimized.status),
+        stop_reason=str(optimized.message), error=error,
+        initial_parameters=start.tolist(), bounds=np.column_stack((lower, upper)).tolist(),
+        maxfev=limit, objective_calls=observed_calls, budget_exhausted=bool(exhausted), skipped=skipped,
+        optimizer_returned_parameters=np.asarray(optimized.x, dtype=np.float64).tolist(),
+        used_best_observed=False,
+        best_observed_score=float(optimized.fun) if np.isfinite(optimized.fun) else None)
+    stage["objective_score_after"] = float(optimized.fun) if np.isfinite(optimized.fun) else None
+    after_stats = score.diagnostics()
+    stage.update(cache_hits=after_stats["affine_cache_hits"] - before_stats["affine_cache_hits"],
+        cache_misses=after_stats["affine_cache_misses"] - before_stats["affine_cache_misses"],
+        warp_evaluations=after_stats["affine_warp_evaluations"] - before_stats["affine_warp_evaluations"],
+        score_compute_ms=after_stats["affine_score_compute_ms"] - before_stats["affine_score_compute_ms"])
+    return optimized, stage
+
+
+def _search_affine(full, start, coarse, lower, upper, values, initial_score, *, calibrated=False):
+    optimizer_name = str(values.get("optimizer", "powell")).strip().lower()
+    if optimizer_name not in {"powell", "pattern"}:
+        raise ValueError("dynamic_affine.optimizer must be powell or pattern")
     limit = _optional_evaluation_limit(values.get("maxfev"), "maxfev")
     budget = dict(limit=_optional_evaluation_limit(values.get("total_maxfev"), "total_maxfev"), used=0)
-    optimized, stage = _run_affine_level(
-        full, start, lower, upper, values, "full", values.get("maxiter", 35), maxfev=limit, budget=budget
-    )
+    if optimizer_name == "pattern":
+        optimized, stage = _run_affine_pattern(
+            full, start, lower, upper, values, "full",
+            initial_score=initial_score, calibrated=calibrated, maxfev=limit, budget=budget,
+        )
+    else:
+        optimized, stage = _run_affine_level(
+            full, start, lower, upper, values, "full", values.get("maxiter", 35), maxfev=limit, budget=budget
+        )
     info = dict(
+        optimizer=optimizer_name,
         fatal_error=stage["error"],
         budget=dict(budget, exhausted=budget["limit"] is not None and budget["used"] >= budget["limit"]),
     )
