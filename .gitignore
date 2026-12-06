@@ -12,4 +12,8 @@ __pycache__/
 *.cmd
 demodatasets/
 tests/
+!/tests/
+/tests/*
+!/tests/test_rust_2d.py
+!/tests/rust_2d_reference/
 .venv-affine/

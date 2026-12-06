@@ -1,0 +1,11 @@
+[package]
+name = "inspection_2d"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "../inspection_2d.rs"
+
+[profile.release]
+panic = "abort"

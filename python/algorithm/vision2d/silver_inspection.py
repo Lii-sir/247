@@ -21,7 +21,7 @@ from typing import Any, Iterable, Mapping, Sequence
 import cv2
 import numpy as np
 from algorithm.runtime.timing import timed_call, note
-from algorithm.vision2d._silver_native import rectangle_pixels
+from algorithm.vision2d._silver_native import continuity_strip_counts, rectangle_pixels
 
 
 EPSILON = 1e-6
@@ -501,12 +501,14 @@ class ContinuityMeasurement:
 def _union_masks_with_bounds(
     instances: Iterable[Mapping[str, Any]], names: Iterable[str], shape: tuple[int, int]
 ) -> tuple[np.ndarray, int, tuple[int, int, int, int] | None]:
+    from algorithm.vision2d import _inspection_native as native
     wanted = {_key(name) for name in names}
     mask = np.zeros(shape, dtype=bool)
     count = 0
     all_bounded = True
     min_x, min_y = shape[1], shape[0]
     max_x = max_y = 0
+    patches = []
     for item in instances:
         if _key(str(item.get("class_name", ""))) not in wanted:
             continue
@@ -520,23 +522,32 @@ def _union_masks_with_bounds(
             x, y, width, height = bounds
             if candidate.shape != (height, width):
                 raise ValueError("YOLO mask shape does not match the 2D crop")
-            mask[y:y+height, x:x+width] |= candidate > 0
+            # Match NumPy slice clipping, including legacy out-of-range bounds.
+            target = mask[y:y+height, x:x+width]
+            if target.shape != candidate.shape:
+                target |= candidate > 0  # preserve the original broadcasting error
+            patches.append((candidate, x, y))
         else:
             if candidate.shape != shape:
                 raise ValueError("YOLO mask shape does not match the 2D crop")
             if bounds is None:
-                mask |= candidate > 0
+                patches.append((candidate, 0, 0))
                 all_bounded = False
             else:
                 x, y, width, height = bounds
                 region = np.s_[y:y+height, x:x+width]
-                mask[region] |= candidate[region] > 0
+                sy, sx = slice(y, y+height).indices(shape[0]), slice(x, x+width).indices(shape[1])
+                patches.append((candidate[region], sx[0], sy[0]))
         if bounds is not None and width > 0 and height > 0:
             min_x = min(min_x, int(x))
             min_y = min(min_y, int(y))
             max_x = max(max_x, int(x + width))
             max_y = max(max_y, int(y + height))
         count += 1
+    if not native.union_patches(patches, mask):
+        for candidate, x, y in patches:
+            height, width = candidate.shape
+            mask[y:y+height, x:x+width] |= candidate > 0
     if count == 0:
         union_bounds: tuple[int, int, int, int] | None = (0, 0, 0, 0)
     elif all_bounded:
@@ -656,44 +667,61 @@ def _measure_chip_ring_strips(
     outer_x1, outer_x2 = max(0, x1 - distance), min(width, x2 + distance)
     outer_y1, outer_y2 = max(0, y1 - distance), min(height, y2 + distance)
 
-    strips = (
-        (outer_y1, y1, outer_x1, outer_x2),
-        (y2, outer_y2, outer_x1, outer_x2),
-        (y1, y2, outer_x1, x1),
-        (y1, y2, x2, outer_x2),
-    )
-    ys_parts = []
-    xs_parts = []
-    sil_parts = []
-    occ_parts = []
-    for sy0, sy1, sx0, sx1 in strips:
-        if sy0 >= sy1 or sx0 >= sx1:
-            continue
-        sl = np.s_[sy0:sy1, sx0:sx1]
-        ring = ~chip_union[sl]
-        ry, rx = np.nonzero(ring)
-        if not ry.size:
-            continue
-        ys_parts.append(ry + sy0)
-        xs_parts.append(rx + sx0)
-        sil_parts.append(silver[sl][ry, rx])
-        occ_parts.append(occlusion[sl][ry, rx])
-    if not ys_parts:
-        raise ValueError(f"chip component {chip_index} has no valid outer ring")
-
-    yy = np.concatenate(ys_parts).astype(np.float64)
-    xx = np.concatenate(xs_parts).astype(np.float64)
-    is_silver = np.concatenate(sil_parts)
-    is_occlusion = np.concatenate(occ_parts)
-    is_covered = is_silver | is_occlusion
-
     center = ((x1 + x2) / 2.0, (y1 + y2) / 2.0)
-    angles = (np.arctan2(yy - center[1], xx - center[0]) + 2 * np.pi) % (2 * np.pi)
-    indices = np.floor(angles / (2 * np.pi) * settings.sector_count).astype(np.int32)
-    ring_counts = np.bincount(indices, minlength=settings.sector_count)
-    silver_counts = np.bincount(indices[is_silver], minlength=settings.sector_count)
-    covered_counts = np.bincount(indices[is_covered], minlength=settings.sector_count)
-    occluded_counts = np.bincount(indices[is_occlusion], minlength=settings.sector_count)
+    native = continuity_strip_counts(
+        chip_union, silver, occlusion,
+        (outer_x1, outer_y1, outer_x2, outer_y2),
+        (x1, y1, x2, y2),
+        center,
+        settings.sector_count,
+    )
+    if native is not None:
+        ring_area_px, ring_counts, silver_counts, occluded_counts, covered_counts = native
+        if ring_area_px == 0:
+            raise ValueError(f"chip component {chip_index} has no valid outer ring")
+        silver_area_px = int(silver_counts.sum())
+        occluded_area_px = int(occluded_counts.sum())
+    else:
+        strips = (
+            (outer_y1, y1, outer_x1, outer_x2),
+            (y2, outer_y2, outer_x1, outer_x2),
+            (y1, y2, outer_x1, x1),
+            (y1, y2, x2, outer_x2),
+        )
+        ys_parts = []
+        xs_parts = []
+        sil_parts = []
+        occ_parts = []
+        for sy0, sy1, sx0, sx1 in strips:
+            if sy0 >= sy1 or sx0 >= sx1:
+                continue
+            sl = np.s_[sy0:sy1, sx0:sx1]
+            ring = ~chip_union[sl]
+            ry, rx = np.nonzero(ring)
+            if not ry.size:
+                continue
+            ys_parts.append(ry + sy0)
+            xs_parts.append(rx + sx0)
+            sil_parts.append(silver[sl][ry, rx])
+            occ_parts.append(occlusion[sl][ry, rx])
+        if not ys_parts:
+            raise ValueError(f"chip component {chip_index} has no valid outer ring")
+
+        yy = np.concatenate(ys_parts).astype(np.float64)
+        xx = np.concatenate(xs_parts).astype(np.float64)
+        is_silver = np.concatenate(sil_parts)
+        is_occlusion = np.concatenate(occ_parts)
+        is_covered = is_silver | is_occlusion
+
+        angles = (np.arctan2(yy - center[1], xx - center[0]) + 2 * np.pi) % (2 * np.pi)
+        indices = np.floor(angles / (2 * np.pi) * settings.sector_count).astype(np.int32)
+        ring_counts = np.bincount(indices, minlength=settings.sector_count)
+        silver_counts = np.bincount(indices[is_silver], minlength=settings.sector_count)
+        covered_counts = np.bincount(indices[is_covered], minlength=settings.sector_count)
+        occluded_counts = np.bincount(indices[is_occlusion], minlength=settings.sector_count)
+        ring_area_px = int(yy.size)
+        silver_area_px = int(np.count_nonzero(is_silver))
+        occluded_area_px = int(np.count_nonzero(is_occlusion))
 
     sectors: list[dict[str, Any]] = []
     covered_count = valid_count = ignored_count = missing_count = 0
@@ -732,15 +760,14 @@ def _measure_chip_ring_strips(
                 "status": status,
             }
         )
-    ring_area_px = int(yy.size)
     return {
         "center_xy": center,
         "chip_area_px": int(component_area_px),
         "bbox_xyxy": [x1, y1, x2, y2],
         "outer_bbox_xyxy": [outer_x1, outer_y1, outer_x2, outer_y2],
         "ring_area_px": ring_area_px,
-        "silver_area_px": int(np.count_nonzero(is_silver)),
-        "occluded_area_px": int(np.count_nonzero(is_occlusion)),
+        "silver_area_px": silver_area_px,
+        "occluded_area_px": occluded_area_px,
         "valid_area_px": ring_area_px,
         "covered_sector_count": covered_count,
         "valid_sector_count": valid_count,

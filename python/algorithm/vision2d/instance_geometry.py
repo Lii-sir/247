@@ -6,6 +6,7 @@ from multiprocessing.shared_memory import SharedMemory
 import cv2
 import numpy as np
 from algorithm.vision2d.wire_preparation import WIRE_CLEAN_FIELDS, cached_wire_cleaning
+from algorithm.vision2d import _inspection_native as native
 
 PUBLIC_INSTANCE_FIELDS = ("instance_id", "class_id", "class_name", "confidence", "rectangle", "rectangle_ratio",
                           "bending_2d", "chip_alignment", "chip_anomaly_2d", "is_ok")
@@ -171,10 +172,11 @@ def unpack_shared_payload(payload, handles, *, compact_masks=False, label="share
 def mask_geometry(mask, offset, epsilon):
     source = np.asarray(mask)
     binary = source if source.dtype == np.uint8 else (source > 0).astype(np.uint8)
-    area = int(cv2.countNonZero(binary))
+    statistics = native.mask_statistics(binary)
+    area = statistics[0] if statistics is not None else int(cv2.countNonZero(binary))
     if area == 0:
         return {"area_px": 0, "bounding_box": [], "contours": []}
-    x, y, width, height = cv2.boundingRect(binary)
+    x, y, width, height = statistics[1:] if statistics is not None else cv2.boundingRect(binary)
     ox, oy = int(offset[0]), int(offset[1])
     contours, _ = cv2.findContours(binary[y:y+height, x:x+width], cv2.RETR_EXTERNAL,
                                   cv2.CHAIN_APPROX_SIMPLE, offset=(x, y))
@@ -182,7 +184,9 @@ def mask_geometry(mask, offset, epsilon):
     for contour in contours:
         approximate = cv2.approxPolyDP(contour, epsilon, closed=True).reshape(-1, 2)
         if len(approximate) >= 3:
-            serialized.append([[int(point[0])+ox, int(point[1])+oy] for point in approximate])
+            points = native.offset_points(approximate, (ox, oy))
+            serialized.append(points if points is not None else
+                              [[int(point[0])+ox, int(point[1])+oy] for point in approximate])
     return dict(area_px=area, bounding_box=[x+ox, y+oy, x+width+ox, y+height+oy], contours=serialized)
 
 

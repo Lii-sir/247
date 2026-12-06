@@ -5,6 +5,7 @@ from typing import Any, Iterable, Mapping, Sequence
 
 import cv2
 import numpy as np
+from algorithm.vision2d import _inspection_native as native
 
 
 def measure_chip_alignment(
@@ -35,12 +36,14 @@ def measure_chip_alignment(
         compact = bool(instance.get("_mask_is_crop"))
         bounds = instance.get("_mask_bbox")
         mask_area = instance.get("_mask_area_px")
+        statistics = None
         if mask_area is None:
             counted = binary
             if bounds is not None and not compact:
                 x, y, box_width, box_height = bounds
                 counted = binary[y:y + box_height, x:x + box_width]
-            mask_area = int(cv2.countNonZero(counted))
+            statistics = native.mask_statistics(counted)
+            mask_area = statistics[0] if statistics is not None else int(cv2.countNonZero(counted))
         if mask_area < min_area:
             continue
         if compact:
@@ -50,7 +53,8 @@ def measure_chip_alignment(
             patch = binary
             origin = (int(x), int(y))
         else:
-            x, y, box_width, box_height = cv2.boundingRect(binary) if bounds is None else bounds
+            x, y, box_width, box_height = (statistics[1:] if statistics is not None else
+                                          cv2.boundingRect(binary)) if bounds is None else bounds
             patch = binary[y:y + box_height, x:x + box_width]
             origin = (int(x), int(y))
         contours, _ = cv2.findContours(
@@ -65,9 +69,11 @@ def measure_chip_alignment(
         if width <= 0 or height <= 0:
             continue
         corners = cv2.boxPoints(rotated_rect)
-        edge_vectors = np.roll(corners, -1, axis=0) - corners
-        lengths = np.linalg.norm(edge_vectors, axis=1)
-        long_edge = edge_vectors[int(np.argmax(lengths))]
+        long_edge = native.chip_long_edge(corners)
+        if long_edge is None:
+            edge_vectors = np.roll(corners, -1, axis=0) - corners
+            lengths = np.linalg.norm(edge_vectors, axis=1)
+            long_edge = edge_vectors[int(np.argmax(lengths))]
         angle = float(np.degrees(np.arctan2(long_edge[1], long_edge[0])))
         # The chip may be laid out horizontally or vertically. Report the
         # signed deviation from the nearest image axis in [-45, 45) degrees.

@@ -5,6 +5,7 @@ from math import ceil, floor, isfinite
 import cv2
 import numpy as np
 import torch
+from algorithm.vision2d import _inspection_native as native
 
 
 def transfer_instance_crops(result, image_shape):
@@ -102,6 +103,9 @@ def _touches(first, second):
 
 
 def _neighbor_groups(predictions):
+    accelerated = native.neighbor_groups(predictions)
+    if accelerated is not None:
+        return accelerated
     groups = []
     for prediction in predictions:
         joined, separate = [prediction], []
@@ -126,8 +130,10 @@ def _label_group(group, image_shape, min_area, class_id, class_name, *, compact=
         bottom = max(item[2][3] for item in group)
         dtype = np.uint8 if len(group) <= 255 else np.int32
         ranks = np.zeros((bottom-top, right-left), dtype=dtype)
-        for rank, (_, _, (x1, y1, x2, y2), crop) in enumerate(group, 1):
-            np.copyto(ranks[y1-top:y2-top, x1-left:x2-left], rank, where=crop != 0)
+        patches = [(crop, box[0]-left, box[1]-top) for _, _, box, crop in group]
+        if not native.rank_patches(patches, ranks):
+            for rank, (_, _, (x1, y1, x2, y2), crop) in enumerate(group, 1):
+                np.copyto(ranks[y1-top:y2-top, x1-left:x2-left], rank, where=crop != 0)
         foreground = ranks
         if dtype != np.uint8:
             foreground = np.empty(ranks.shape, dtype=np.uint8)
@@ -136,6 +142,7 @@ def _label_group(group, image_shape, min_area, class_id, class_name, *, compact=
     if foreground.size < min_area:
         return
     _, labels, stats, _ = cv2.connectedComponentsWithStats(foreground, connectivity=8)
+    accelerated = native.materialize_components(labels, stats, ranks, min_area)
     full_shape = (int(image_shape[0]), int(image_shape[1]))
     for label, (x, y, width, height, area) in enumerate(stats[1:], 1):
         if area < min_area:
@@ -143,17 +150,25 @@ def _label_group(group, image_shape, min_area, class_id, class_name, *, compact=
         region = np.s_[y:y+height, x:x+width]
         x0, y0 = int(left+x), int(top+y)
         if compact:
-            mask = np.zeros((int(height), int(width)), dtype=np.uint8)
+            mask = (accelerated[label][0] if accelerated is not None else
+                    np.zeros((int(height), int(width)), dtype=np.uint8))
             component = mask
         else:
             mask = np.zeros(image_shape, dtype=np.uint8)
             component = mask[y0:y0+height, x0:x0+width]
         # OpenCV 5's scalar compare can reject a 1x1 label region.
-        np.equal(labels[region], label, out=component)
+        if accelerated is None:
+            np.equal(labels[region], label, out=component)
+        elif not compact:
+            component[:] = accelerated[label][0]
         if ranks is not None:
-            _, best_rank, _, _ = cv2.minMaxLoc(ranks[region], mask=component)
+            if accelerated is None:
+                _, best_rank, _, _ = cv2.minMaxLoc(ranks[region], mask=component)
+            else:
+                best_rank = accelerated[label][1]
             source, score = group[int(best_rank) - 1][:2]
-        component *= 255
+        if accelerated is None:
+            component *= 255
         instance = dict(class_id=class_id, class_name=class_name, confidence=score, mask=mask,
             _mask_bbox=(x0, y0, int(width), int(height)), _mask_area_px=int(area), _mask_binary_255=True,
             rectangle=None, rectangle_ratio=1., is_ok=True)

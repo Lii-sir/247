@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import cv2
 import numpy as np
+from algorithm.vision2d import _inspection_native as native
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     import torch
@@ -125,6 +126,9 @@ def measure_wire_bending(mask: np.ndarray, roi_boxes, min_ratio: float = 0.75,
     The denominator counts this instance inside the selected ROI, not polygon
     area. No rotated-rectangle fallback is used for ambiguous intersections.
     """
+    accelerated = native.wire_bending(mask, roi_boxes, min_ratio, mask_offset, output_offset)
+    if accelerated is not None:
+        return accelerated
     result = dict(is_valid=False, is_ok=False, mask_ratio=0.0, rectangle=[],
                   status="empty_mask", roi_id=None, roi_mask_pixel_count=0,
                   covered_mask_pixel_count=0)
