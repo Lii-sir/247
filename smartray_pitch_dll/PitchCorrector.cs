@@ -83,7 +83,7 @@ namespace SmartRay.PitchCorrection
         private readonly ScanAxis axis;
         private readonly int workers;
         private readonly double[] shifts;
-        private readonly ushort[] values;
+        private readonly uint[] lut;
         private readonly ParallelOptions parallelOptions;
         private readonly Dictionary<string, object> correctionMetadata;
 
@@ -128,7 +128,7 @@ namespace SmartRay.PitchCorrection
             double radians = angle * (Math.PI / 180.0);
             double cosine = Math.Cos(radians), sine = Math.Sin(radians), tangent = Math.Tan(radians);
             shifts = new double[65536];
-            values = new ushort[65536];
+            lut = new uint[65536];
             for (int d = 1; d < 65535; ++d)
             {
                 double z = (d - offset) * step + origin;
@@ -149,8 +149,15 @@ namespace SmartRay.PitchCorrection
                 double delta = shift / pitch;
                 if (raw >= 1 && raw <= 65534 && !double.IsNaN(delta) && !double.IsInfinity(delta))
                 {
-                    values[d] = (ushort)raw;
+                    ushort val = (ushort)raw;
                     shifts[d] = delta;
+                    double rounded = Math.Round(delta, MidpointRounding.ToEven);
+                    double frac = delta - Math.Floor(delta);
+                    double distFromHalf = Math.Abs(frac - 0.5);
+                    short packedShift = (rounded >= -32767.0 && rounded <= 32767.0 && distFromHalf > 1e-9)
+                        ? (short)rounded
+                        : short.MinValue;
+                    lut[d] = ((uint)(ushort)packedShift << 16) | (uint)val;
                 }
             }
         }
@@ -252,46 +259,99 @@ namespace SmartRay.PitchCorrection
                         for (int rowBase = 0; rowBase < length; rowBase += width)
                             Array.Clear(output, rowBase + begin, end - begin);
                     }
-                    int sourceRow = sourceOffset;
-                    for (int row = 0; row < height; ++row)
-                    {
-                        int sourceIndex = sourceRow + begin;
-                        for (int col = begin; col < end; ++col)
-                        {
-                            ushort source = input[sourceIndex++];
-                            ushort value = values[source];
-                            if (value == 0) continue;
-                            double mapped = Math.Round(row + shifts[source], MidpointRounding.ToEven);
-                            if (!(mapped >= 0 && mapped < height)) continue;
-                            int target = (int)mapped * width + col;
-                            if (value > output[target]) output[target] = value;
-                        }
-                        sourceRow += width;
-                    }
+                    ProjectRowsStrip(input, output, width, height, sourceOffset, begin, end);
                 }
                 else
                 {
                     int targetRow = begin * width;
                     if (clearOutput) Array.Clear(output, targetRow, (end - begin) * width);
-                    for (int row = begin; row < end; ++row)
-                    {
-                        int sourceIndex = sourceOffset + targetRow;
-                        for (int col = 0; col < width; ++col)
-                        {
-                            ushort source = input[sourceIndex++];
-                            ushort value = values[source];
-                            if (value == 0) continue;
-                            double mapped = Math.Round(col + shifts[source], MidpointRounding.ToEven);
-                            if (!(mapped >= 0 && mapped < width)) continue;
-                            int target = targetRow + (int)mapped;
-                            if (value > output[target]) output[target] = value;
-                        }
-                        targetRow += width;
-                    }
+                    ProjectColumnsStrip(input, output, width, sourceOffset, begin, end);
                 }
             };
             if (count == 1) project(0);
             else Parallel.For(0, count, parallelOptions, project);
+        }
+
+        private unsafe void ProjectRowsStrip(ushort[] input, ushort[] output, int width, int height,
+            int sourceOffset, int begin, int end)
+        {
+            uint uHeight = (uint)height;
+            fixed (ushort* pIn = input, pOut = output)
+            fixed (uint* pLut = lut)
+            fixed (double* pShifts = shifts)
+            {
+                ushort* inRow = pIn + sourceOffset + begin;
+                int span = end - begin;
+                for (int row = 0; row < height; ++row)
+                {
+                    ushort* srcPtr = inRow;
+                    for (int offset = 0; offset < span; ++offset)
+                    {
+                        ushort source = srcPtr[offset];
+                        if (source == 0) continue;
+                        uint entry = pLut[source];
+                        if (entry == 0) continue;
+                        int delta = (short)(entry >> 16);
+                        int dstRow;
+                        if (delta != short.MinValue)
+                        {
+                            dstRow = row + delta;
+                            if ((uint)dstRow >= uHeight) continue;
+                        }
+                        else
+                        {
+                            double mapped = Math.Round(row + pShifts[source], MidpointRounding.ToEven);
+                            if (!(mapped >= 0 && mapped < height)) continue;
+                            dstRow = (int)mapped;
+                        }
+                        ushort value = (ushort)entry;
+                        ushort* dst = pOut + dstRow * width + (begin + offset);
+                        if (value > *dst) *dst = value;
+                    }
+                    inRow += width;
+                }
+            }
+        }
+
+        private unsafe void ProjectColumnsStrip(ushort[] input, ushort[] output, int width,
+            int sourceOffset, int begin, int end)
+        {
+            uint uWidth = (uint)width;
+            fixed (ushort* pIn = input, pOut = output)
+            fixed (uint* pLut = lut)
+            fixed (double* pShifts = shifts)
+            {
+                int rowBase = begin * width;
+                for (int row = begin; row < end; ++row)
+                {
+                    ushort* srcPtr = pIn + sourceOffset + rowBase;
+                    ushort* outRow = pOut + rowBase;
+                    for (int col = 0; col < width; ++col)
+                    {
+                        ushort source = srcPtr[col];
+                        if (source == 0) continue;
+                        uint entry = pLut[source];
+                        if (entry == 0) continue;
+                        int delta = (short)(entry >> 16);
+                        int dstCol;
+                        if (delta != short.MinValue)
+                        {
+                            dstCol = col + delta;
+                            if ((uint)dstCol >= uWidth) continue;
+                        }
+                        else
+                        {
+                            double mapped = Math.Round(col + pShifts[source], MidpointRounding.ToEven);
+                            if (!(mapped >= 0 && mapped < width)) continue;
+                            dstCol = (int)mapped;
+                        }
+                        ushort value = (ushort)entry;
+                        ushort* dst = outRow + dstCol;
+                        if (value > *dst) *dst = value;
+                    }
+                    rowBase += width;
+                }
+            }
         }
 
         private static int CheckInput(ushort[] input, int width, int height)

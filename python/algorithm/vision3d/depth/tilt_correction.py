@@ -8,6 +8,7 @@ from functools import lru_cache
 import numpy as np
 from algorithm.execution.instance_tasks import InstanceTasks
 from algorithm.runtime.timing import record_duration, timed_call, note, current_timings
+from algorithm.vision3d.depth._pitch_native import project_strip_native
 from transport.depth_input import depth_coordinate_space
 
 MODEL = 'smartray_pitch'
@@ -30,9 +31,19 @@ def _depth_lookup(angle, pitch, step, offset, origin, direction):
     valid = (codes > 0) & (codes < 65535) & (raw >= 1) & (raw <= 65534)
     values = np.zeros(65536, np.uint16)
     values[valid] = raw[valid].astype(np.uint16)
+    with np.errstate(over='ignore', invalid='ignore'):
+        rounded = np.rint(shifts)
+        frac = shifts - np.floor(shifts)
+        dist_from_half = np.abs(frac - 0.5)
+        safe = valid & np.isfinite(shifts) & (rounded >= -32767.0) & (rounded <= 32767.0) & (dist_from_half > 1e-9)
+    packed_shift = np.full(65536, -32768, dtype=np.int16)
+    packed_shift[safe] = rounded[safe].astype(np.int16)
+    packed_lut = np.zeros(65536, dtype=np.uint32)
+    packed_lut[valid] = (packed_shift[valid].view(np.uint16).astype(np.uint32) << 16) | values[valid].astype(np.uint32)
     shifts.setflags(write=False)
     values.setflags(write=False)
-    return shifts, values
+    packed_lut.setflags(write=False)
+    return shifts, values, packed_lut
 
 
 def _output_buffer(depth, out, image=None):
@@ -153,7 +164,7 @@ def correct_smartray_pitch(image, depth, settings, *, tasks=None, out=None):
     if type(workers) is not int or workers < 1:
         raise ValueError('projection_workers必须为正整数')
     lookup_started = time.perf_counter()
-    shifts, values = _depth_lookup(angle, pitch, step, offset, origin, direction)
+    shifts, values, packed_lut = _depth_lookup(angle, pitch, step, offset, origin, direction)
     record_duration('pitch_lookup_prepare_ms', (time.perf_counter()-lookup_started)*1000)
     allocate_started = time.perf_counter()
     output = _output_buffer(depth, out, image)
@@ -182,6 +193,16 @@ def correct_smartray_pitch(image, depth, settings, *, tasks=None, out=None):
             durations[name] = (now-tick)*1000
             tick = now
         left, right = span
+        if not want2:
+            native = project_strip_native(depth, output, axis, left, right, packed_lut, shifts)
+            if native is not None:
+                input_count, projected_count, output_count = native
+                checkpoint('pitch_native_project_work_ms')
+                return dict(span=[int(left), int(right)], timings=durations,
+                            wall_ms=(time.perf_counter()-started)*1000,
+                            start_delay_ms=(started-dispatched)*1000,
+                            input_valid_points=input_count, projected_points=projected_count,
+                            output_valid_points=output_count)
         source = depth[:, left:right] if axis == 'rows' else depth[left:right, :]
         target = output[:, left:right] if axis == 'rows' else output[left:right, :]
         target.fill(0)
