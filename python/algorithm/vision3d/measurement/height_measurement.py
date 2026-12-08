@@ -117,30 +117,37 @@ class HeightConfig:
             raise ValueError("height_3d maximum height thresholds must be positive")
 
 
-def platform_samples(depth, config, roi_mask, exclude_mask=None):
+def platform_samples(depth, config, roi_mask, exclude_mask=None, *, roi_bounds=None, local_only=False):
     """Select reference pixels once for the platform diagnostic and fit."""
     roi_source = np.asarray(roi_mask)
     if roi_source.shape != depth.shape:
         raise ValueError("platform roi_mask must have the same shape as depth")
-    if exclude_mask is not None and np.asarray(exclude_mask).shape != depth.shape:
-        raise ValueError("exclude_mask must have the same shape as depth")
     roi_bin = roi_source if roi_source.dtype == np.uint8 else (roi_source > 0).astype(np.uint8)
-    x, y, width, height = cv2.boundingRect(roi_bin)
-    valid = np.zeros(depth.shape, dtype=bool)
+    x, y, width, height = cv2.boundingRect(roi_bin) if roi_bounds is None else roi_bounds
+    if exclude_mask is not None:
+        excl_arr = np.asarray(exclude_mask)
+        if excl_arr.shape != depth.shape and excl_arr.shape != (height, width):
+            raise ValueError("exclude_mask must have the same shape as depth")
+    else:
+        excl_arr = None
     roi_area = (
         int(cv2.countNonZero(roi_bin[y:y + height, x:x + width]))
         if (width and height and roi_source.dtype == np.uint8)
         else (0 if not width or not height and roi_source.dtype == np.uint8 else int(np.count_nonzero(roi_source)))
     )
     if not width or not height:
-        return valid, roi_area, 0
+        empty = np.zeros((0, 0), dtype=bool) if local_only else np.zeros(depth.shape, dtype=bool)
+        return empty, roi_area, 0
     window = np.s_[y:y + height, x:x + width]
     valid_local = (roi_bin[window] > 0) & _valid_depth(depth[window], config)
     excluded_count = 0
-    if exclude_mask is not None:
-        excl_local = np.asarray(exclude_mask)[window]
+    if excl_arr is not None:
+        excl_local = excl_arr if excl_arr.shape == (height, width) else excl_arr[window]
         excluded_count = int(np.count_nonzero(valid_local & (excl_local > 0)))
         valid_local &= excl_local == 0
+    if local_only:
+        return valid_local, roi_area, excluded_count
+    valid = np.zeros(depth.shape, dtype=bool)
     valid[window] = valid_local
     return valid, roi_area, excluded_count
 
@@ -150,22 +157,30 @@ def fit_platform_plane(
     config: HeightConfig,
     roi_mask: np.ndarray,
     exclude_mask: np.ndarray | None = None,
-    *, samples=None,
+    *, samples=None, roi_bounds=None,
 ) -> Dict[str, Any]:
     """Fit only inside perspective-mapped platform ROIs, excluding YOLO masks."""
     if samples is None:
-        samples = platform_samples(depth, config, roi_mask, exclude_mask)
+        samples = platform_samples(depth, config, roi_mask, exclude_mask, roi_bounds=roi_bounds)
     valid, roi_area, excluded_count = samples
-    roi_source = np.asarray(roi_mask)
-    if roi_source.dtype == np.uint8 and roi_source.shape == valid.shape:
-        rx, ry, rw, rh = cv2.boundingRect(roi_source)
+    if roi_bounds is not None and valid.shape == (roi_bounds[3], roi_bounds[2]):
+        rx, ry, rw, rh = roi_bounds
         if rw and rh:
-            ys, xs = np.nonzero(valid[ry:ry + rh, rx:rx + rw])
+            ys, xs = np.nonzero(valid)
             ys, xs = ys + ry, xs + rx
         else:
             ys = xs = np.empty(0, dtype=np.intp)
     else:
-        ys, xs = np.nonzero(valid)
+        roi_source = np.asarray(roi_mask)
+        if roi_source.dtype == np.uint8 and roi_source.shape == valid.shape:
+            rx, ry, rw, rh = cv2.boundingRect(roi_source) if roi_bounds is None else roi_bounds
+            if rw and rh:
+                ys, xs = np.nonzero(valid[ry:ry + rh, rx:rx + rw])
+                ys, xs = ys + ry, xs + rx
+            else:
+                ys = xs = np.empty(0, dtype=np.intp)
+        else:
+            ys, xs = np.nonzero(valid)
     plane = _fit_plane_points(depth, xs, ys, config, "wire_platform")
     plane.update(roi_area_px=roi_area,
                  excluded_pixel_count=excluded_count, candidate_points=int(len(xs)))

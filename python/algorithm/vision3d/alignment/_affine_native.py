@@ -1,6 +1,7 @@
 """Windows x64 Rust backend for OpenCV 5 nearest-neighbor scoring and projection."""
 from ctypes import CDLL, byref, c_bool, c_double, c_float, c_int16, c_int32, c_size_t, c_uint32, c_void_p
 from functools import lru_cache
+import math
 import os
 from pathlib import Path
 import platform
@@ -85,6 +86,7 @@ def _load_projection_kernels():
             return None
         grid = getattr(library, "build_affine_projection_grid", None)
         warp_win = getattr(library, "warp_binary_mask_window", None)
+        warp_patch = getattr(library, "warp_compact_patch_window", None)
         if grid is not None:
             grid.argtypes = (c_int32, c_int32, c_int32, c_int32, c_int16,
                              c_void_p, c_void_p, c_void_p)
@@ -94,7 +96,12 @@ def _load_projection_kernels():
                                  c_int32, c_int32, c_int32, c_int32,
                                  c_void_p, c_void_p)
             warp_win.restype = None
-        return grid, warp_win
+        if warp_patch is not None:
+            warp_patch.argtypes = (c_void_p, c_int32, c_int32, c_int32, c_int32,
+                                   c_int32, c_int32, c_int32, c_int32, c_int32,
+                                   c_void_p, c_void_p)
+            warp_patch.restype = None
+        return grid, warp_win, warp_patch
     except (AttributeError, OSError):
         return None
 
@@ -178,15 +185,19 @@ def _has_trailing_zero_bytes(arr: np.ndarray, extra: int = 3) -> bool:
     return bool(np.all(flat[end:end + extra] == 0))
 
 
-def _avx2_opencv5_supported() -> bool:
+@lru_cache(maxsize=1)
+def _static_avx2_opencv5() -> bool:
     return (
         os.name == "nt"
         and platform.machine().lower() in {"amd64", "x86_64"}
-        and os.environ.get("YINXKJ_DISABLE_RUST_AFFINE") != "1"
         and cv2.__version__ == "5.0.0"
         and cv2.useOptimized()
         and "*AVX2" in cv2.getCPUFeaturesLine().split()
     )
+
+
+def _avx2_opencv5_supported() -> bool:
+    return _static_avx2_opencv5() and os.environ.get("YINXKJ_DISABLE_RUST_AFFINE") != "1"
 
 
 def build_projection_grid(source_shape, depth_shape, affine_2x3, oob_x: int):
@@ -214,6 +225,33 @@ def build_projection_grid(source_shape, depth_shape, affine_2x3, oob_x: int):
     return source_x, source_y
 
 
+def warp_patch_with_inverse(
+    patch_u8: np.ndarray,
+    left: int,
+    top: int,
+    dw: int,
+    wx0: int,
+    wy0: int,
+    wx1: int,
+    wy1: int,
+    inverse_f32: np.ndarray,
+):
+    if not _avx2_opencv5_supported():
+        return None
+    kernels = _load_projection_kernels()
+    if kernels is None or kernels[2] is None:
+        return None
+    ph, pw = int(patch_u8.shape[0]), int(patch_u8.shape[1])
+    src = np.ascontiguousarray(patch_u8)
+    out = np.empty((int(wy1 - wy0), int(wx1 - wx0)), dtype=np.uint8)
+    kernels[2](
+        src.ctypes.data, int(left), int(top), pw, ph, int(dw),
+        int(wx0), int(wy0), int(wx1), int(wy1),
+        inverse_f32.ctypes.data, out.ctypes.data,
+    )
+    return out
+
+
 def warp_mask_window(mask, crop_roi, depth_shape, registration):
     """Exact local-window equivalent of align_crop_mask_to_depth for affine matrices."""
     if not _avx2_opencv5_supported():
@@ -231,26 +269,46 @@ def warp_mask_window(mask, crop_roi, depth_shape, registration):
     x0, y0, _, _ = (int(v) for v in crop_roi)
     full_h = registration.get("homography_2d_to_3d")
     if full_h is not None:
-        mat = np.asarray(full_h, dtype=np.float64)
-        if mat.shape != (3, 3) or not np.isfinite(mat).all() or not np.array_equal(mat[2], [0.0, 0.0, 1.0]):
+        r0, r1, r2 = full_h[0], full_h[1], full_h[2]
+        if r2[0] != 0.0 or r2[1] != 0.0 or r2[2] != 1.0:
             return None
-        if abs(np.linalg.det(mat[:2, :2])) < 1e-12:
+        m00, m01, m02 = float(r0[0]), float(r0[1]), float(r0[2])
+        m10, m11, m12 = float(r1[0]), float(r1[1]), float(r1[2])
+        det = m00 * m11 - m01 * m10
+        if not math.isfinite(det) or abs(det) < 1e-12:
             return None
-        crop_to_full = np.array([[1.0, 0.0, float(x0)], [0.0, 1.0, float(y0)], [0.0, 0.0, 1.0]], dtype=np.float64)
-        affine = (mat @ crop_to_full)[:2]
+        a02 = m00 * x0 + m01 * y0 + m02
+        a12 = m10 * x0 + m11 * y0 + m12
+        if not (math.isfinite(a02) and math.isfinite(a12)):
+            return None
+        affine = np.array([[m00, m01, a02], [m10, m11, a12]], dtype=np.float64)
     else:
         scale = float(registration["scale"])
-        if not np.isfinite(scale) or abs(scale) < 1e-6:
+        if not math.isfinite(scale) or abs(scale) < 1e-6:
             return None
         tx, ty = float(registration["tx"]), float(registration["ty"])
-        affine = np.array([[scale, 0.0, tx + scale * x0], [0.0, scale, ty + scale * y0]], dtype=np.float64)
+        m00 = m11 = scale
+        m01 = m10 = 0.0
+        a02 = tx + scale * x0
+        a12 = ty + scale * y0
+        affine = np.array([[scale, 0.0, a02], [0.0, scale, a12]], dtype=np.float64)
     inverse = cv2.invertAffineTransform(affine).astype(np.float32)
     if not np.all(np.abs(inverse) <= 32767):
         return None
-    corners = np.array([[x - 0.5, y - 0.5, 1.0] for x in (0, sw) for y in (0, sh)], dtype=np.float64)
-    projected = corners @ affine.T
-    wx0, wy0 = np.clip(np.floor(projected.min(axis=0)) - 2, 0, (dw, dh)).astype(int)
-    wx1, wy1 = np.clip(np.ceil(projected.max(axis=0)) + 3, 0, (dw, dh)).astype(int)
+    x_lo, x_hi = -0.5, sw - 0.5
+    y_lo, y_hi = -0.5, sh - 0.5
+    px0 = m00 * x_lo + m01 * y_lo + a02
+    px1 = m00 * x_lo + m01 * y_hi + a02
+    px2 = m00 * x_hi + m01 * y_lo + a02
+    px3 = m00 * x_hi + m01 * y_hi + a02
+    py0 = m10 * x_lo + m11 * y_lo + a12
+    py1 = m10 * x_lo + m11 * y_hi + a12
+    py2 = m10 * x_hi + m11 * y_lo + a12
+    py3 = m10 * x_hi + m11 * y_hi + a12
+    wx0 = max(0, min(dw, math.floor(min(px0, px1, px2, px3)) - 2))
+    wy0 = max(0, min(dh, math.floor(min(py0, py1, py2, py3)) - 2))
+    wx1 = max(0, min(dw, math.ceil(max(px0, px1, px2, px3)) + 3))
+    wy1 = max(0, min(dh, math.ceil(max(py0, py1, py2, py3)) + 3))
     if wx0 >= wx1 or wy0 >= wy1:
         return np.zeros((1, 1), dtype=np.uint8), (0, 0)
     src_u8 = np.ascontiguousarray(source.view(np.uint8) if source.dtype == np.bool_ else source)

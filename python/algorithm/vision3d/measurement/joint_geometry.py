@@ -195,14 +195,19 @@ class JointGeometry:
         crop_box = tuple(crop_box or self.crop_roi)
         chips = [item for item in instances if item["class_name"].lower() == "chip"]
         coverage = timed_call("height_mask_coverage_ms", MaskCoverage, instances, depth.shape) if chips else None
-        if coverage is None:
-            semantic_exclusion = timed_call("height_semantic_exclusion_ms", self._semantic_exclusion_mask,
-                                            instances, depth.shape)
+        need_full_exclusion = self.height_config.reference_mode != "roi_overlap"
+        if need_full_exclusion:
+            if coverage is None:
+                semantic_exclusion = timed_call("height_semantic_exclusion_ms", self._semantic_exclusion_mask,
+                                                instances, depth.shape)
+            else:
+                semantic_exclusion = timed_call("height_semantic_exclusion_ms", coverage.platform_exclusion,
+                                                self.height_config.semantic_exclusion_dilation_px)
         else:
-            semantic_exclusion = timed_call("height_semantic_exclusion_ms", coverage.platform_exclusion,
-                                            self.height_config.semantic_exclusion_dilation_px)
+            semantic_exclusion = None
         platform_plane = None
         roi_mask = None
+        roi_bounds = None
         samples = None
         platform_diagnostics: Dict[str, Any] = {
             "status": "not_configured", "error": "platform_roi_offsets is empty",
@@ -221,12 +226,34 @@ class JointGeometry:
                     circle, self.height_config.platform_roi_offsets,
                     registration, depth.shape,
                 )
+                dh, dw = depth.shape
+                if polygons:
+                    pts = np.rint(np.concatenate(polygons, axis=0)).astype(np.int32)
+                    px0 = max(0, int(pts[:, 0].min()))
+                    py0 = max(0, int(pts[:, 1].min()))
+                    px1 = min(dw, int(pts[:, 0].max()) + 1)
+                    py1 = min(dh, int(pts[:, 1].max()) + 1)
+                    roi_bounds = (px0, py0, max(0, px1 - px0), max(0, py1 - py0))
+                else:
+                    roi_bounds = (0, 0, 0, 0)
+                if semantic_exclusion is not None:
+                    platform_excl = semantic_exclusion
+                elif coverage is not None:
+                    platform_excl = timed_call(
+                        "height_semantic_exclusion_ms", coverage.platform_exclusion_local,
+                        roi_bounds, self.height_config.semantic_exclusion_dilation_px,
+                    )
+                else:
+                    platform_excl = timed_call(
+                        "height_semantic_exclusion_ms", self._semantic_exclusion_mask,
+                        instances, depth.shape,
+                    )
                 samples = timed_call("height_platform_samples_ms", platform_samples,
-                                     depth, self.height_config, roi_mask, semantic_exclusion)
-                sampling_mask, roi_area, _ = samples
-                rx, ry, rw, rh = cv2.boundingRect(roi_mask)
+                                     depth, self.height_config, roi_mask, platform_excl,
+                                     roi_bounds=roi_bounds, local_only=True)
+                local_sampling, roi_area, _ = samples
+                rx, ry, rw, rh = roi_bounds
                 if rw and rh:
-                    local_sampling = sampling_mask[ry:ry + rh, rx:rx + rw]
                     candidate_points = int(np.count_nonzero(local_sampling))
                     sampling_geometry = (
                         {"area_px": 0, "bounding_box": [], "contours": []}
@@ -293,7 +320,8 @@ class JointGeometry:
             else:
                 try:
                     platform_plane = timed_call("height_fit_platform_plane_ms", self._joint_ops.fit_platform_plane,
-                        depth, self.height_config, roi_mask, exclude_mask=semantic_exclusion, samples=samples)
+                        depth, self.height_config, roi_mask, exclude_mask=semantic_exclusion,
+                        samples=samples, roi_bounds=roi_bounds)
                     platform_diagnostics.update(status="ok", error=None)
                 except ValueError as exc:
                     platform_diagnostics.update(status="invalid", error=str(exc))

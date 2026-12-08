@@ -65,6 +65,20 @@ class MaskCoverage:
     def platform_exclusion(self, radius):
         return dilate_mask(self.counts, radius, bounds=self._union_bounds)
 
+    def platform_exclusion_local(self, bounds, radius):
+        """Return the dilated exclusion mask cropped to ``bounds`` (x, y, w, h)."""
+        x, y, w, h = bounds
+        if w <= 0 or h <= 0:
+            return np.zeros((0, 0), dtype=np.uint8)
+        r = max(0, int(radius))
+        left, top = max(0, x - r), max(0, y - r)
+        right = min(self.counts.shape[1], x + w + r)
+        bottom = min(self.counts.shape[0], y + h + r)
+        local = self.counts[top:bottom, left:right]
+        if r == 0:
+            return (local[y - top:y - top + h, x - left:x - left + w] > 0).astype(np.uint8) * 255
+        return dilate_mask(local, r)[y - top:y - top + h, x - left:x - left + w]
+
     def chip_exclusion(self, instance_id, bounds, radius):
         """Return the exclusion inside the chip bbox, with the full dilation halo."""
         x, y, w, h = bounds
