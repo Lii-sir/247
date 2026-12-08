@@ -179,14 +179,12 @@ def mask_geometry(mask, offset, epsilon):
     x, y, width, height = statistics[1:] if statistics is not None else cv2.boundingRect(binary)
     ox, oy = int(offset[0]), int(offset[1])
     contours, _ = cv2.findContours(binary[y:y+height, x:x+width], cv2.RETR_EXTERNAL,
-                                  cv2.CHAIN_APPROX_SIMPLE, offset=(x, y))
+                                  cv2.CHAIN_APPROX_SIMPLE, offset=(x + ox, y + oy))
     serialized = []
     for contour in contours:
         approximate = cv2.approxPolyDP(contour, epsilon, closed=True).reshape(-1, 2)
         if len(approximate) >= 3:
-            points = native.offset_points(approximate, (ox, oy))
-            serialized.append(points if points is not None else
-                              [[int(point[0])+ox, int(point[1])+oy] for point in approximate])
+            serialized.append(approximate.tolist())
     return dict(area_px=area, bounding_box=[x+ox, y+oy, x+width+ox, y+height+oy], contours=serialized)
 
 

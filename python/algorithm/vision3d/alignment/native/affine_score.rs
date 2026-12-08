@@ -320,6 +320,91 @@ pub unsafe extern "C" fn warp_binary_mask_window(
     }
 }
 
+/// Exact local-window equivalent of `CropMaskProjection.warp_local(..., compact=True)`:
+/// computes `crop`-space `(sx, sy)` with the exact same float32 FMA + round-to-nearest-even
+/// order as `build_affine_projection_grid`, then indexes `patch` at `(sx - left, sy - top)`.
+///
+/// # Safety
+/// `patch` has `pw * ph` readable bytes. `output` has `(wx1 - wx0) * (wy1 - wy0)` writable bytes.
+#[no_mangle]
+#[target_feature(enable = "avx2,fma")]
+pub unsafe extern "C" fn warp_compact_patch_window(
+    patch: *const u8,
+    left: i32,
+    top: i32,
+    pw: i32,
+    ph: i32,
+    dw: i32,
+    wx0: i32,
+    wy0: i32,
+    wx1: i32,
+    wy1: i32,
+    crop_inverse: *const f32,
+    output: *mut u8,
+) {
+    let [a, b, c, d, e, f] = crop_inverse.cast::<[f32; 6]>().read();
+    let vector_end = dw / 16 * 16;
+    let vector_right = wx1.min(vector_end);
+    let vx = _mm256_set1_ps(a);
+    let vy = _mm256_set1_ps(d);
+    let lanes = _mm256_setr_ps(0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0);
+    let first_cols = _mm256_add_ps(_mm256_set1_ps(wx0 as f32), lanes);
+    let step = _mm256_set1_ps(8.0);
+    let out_w = (wx1 - wx0) as usize;
+    let mut sx_buf = [0i32; 8];
+    let mut sy_buf = [0i32; 8];
+    for y in wy0..wy1 {
+        let row_x = (y as f32) * b;
+        let row_y = (y as f32) * e;
+        let vbx = _mm256_set1_ps(row_x + c);
+        let vby = _mm256_set1_ps(row_y + f);
+        let out_row = output.add(((y - wy0) as usize) * out_w);
+        let mut x = wx0;
+        let mut cols = first_cols;
+        while x + 8 <= vector_right {
+            let sx = round_coordinates(_mm256_fmadd_ps(cols, vx, vbx));
+            let sy = round_coordinates(_mm256_fmadd_ps(cols, vy, vby));
+            _mm256_storeu_si256(sx_buf.as_mut_ptr().cast(), sx);
+            _mm256_storeu_si256(sy_buf.as_mut_ptr().cast(), sy);
+            let mut packed = 0u64;
+            for k in 0..8usize {
+                let px = sx_buf[k] - left;
+                let py = sy_buf[k] - top;
+                if (px as u32) < (pw as u32) && (py as u32) < (ph as u32) {
+                    let v = *patch.add((py * pw + px) as usize) as u64;
+                    packed |= v << (k * 8);
+                }
+            }
+            out_row.add((x - wx0) as usize).cast::<u64>().write_unaligned(packed);
+            cols = _mm256_add_ps(cols, step);
+            x += 8;
+        }
+        while x < wx1 {
+            let (sx, sy) = if x < vector_end {
+                let col = _mm_set_ss(x as f32);
+                (
+                    round_coordinate(_mm_fmadd_ss(col, _mm_set_ss(a), _mm_set_ss(row_x + c))),
+                    round_coordinate(_mm_fmadd_ss(col, _mm_set_ss(d), _mm_set_ss(row_y + f))),
+                )
+            } else {
+                (
+                    round_coordinate(_mm_set_ss(((x as f32) * a + row_x) + c)),
+                    round_coordinate(_mm_set_ss(((x as f32) * d + row_y) + f)),
+                )
+            };
+            let px = sx - left;
+            let py = sy - top;
+            let val = if (px as u32) < (pw as u32) && (py as u32) < (ph as u32) {
+                *patch.add((py * pw + px) as usize)
+            } else {
+                0u8
+            };
+            *out_row.add((x - wx0) as usize) = val;
+            x += 1;
+        }
+    }
+}
+
 #[inline]
 #[target_feature(enable = "avx2")]
 unsafe fn round_coordinates(values: __m256) -> __m256i {
