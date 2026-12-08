@@ -10,7 +10,7 @@ import numpy as np
 from scipy.optimize import minimize, OptimizeResult
 
 from algorithm.runtime.timing import timed_call
-from algorithm.vision3d.alignment._affine_native import make_scorer
+from algorithm.vision3d.alignment._affine_native import make_scorer, match_binary_ccoeff
 
 
 @dataclass(frozen=True)
@@ -142,8 +142,13 @@ def _match_template_pyramid(search: np.ndarray, template: np.ndarray) -> tuple[f
                     ry0 = max(0, cy * 4 - 6)
                     rx1 = min(search.shape[1], cx * 4 + template.shape[1] + 7)
                     ry1 = min(search.shape[0], cy * 4 + template.shape[0] + 7)
-                    local = cv2.matchTemplate(search[ry0:ry1, rx0:rx1], template, cv2.TM_CCOEFF_NORMED)
-                    _, lscore, _, (lx, ly) = cv2.minMaxLoc(local)
+                    sub_search = search[ry0:ry1, rx0:rx1]
+                    native_match = match_binary_ccoeff(sub_search, template)
+                    if native_match is not None:
+                        lscore, lx, ly = native_match
+                    else:
+                        local = cv2.matchTemplate(sub_search, template, cv2.TM_CCOEFF_NORMED)
+                        _, lscore, _, (lx, ly) = cv2.minMaxLoc(local)
                     if lscore > best_score:
                         best_score = float(lscore)
                         best_x, best_y = rx0 + lx, ry0 + ly
@@ -230,12 +235,16 @@ def prepare_affine_source_mask(
             interpolation=cv2.INTER_NEAREST,
         )
     if small.dtype == np.uint8 and 0 <= threshold <= 255:
-        _, source_mask = cv2.threshold(small, threshold, 1, cv2.THRESH_BINARY)
+        _, raw_mask = cv2.threshold(small, threshold, 1, cv2.THRESH_BINARY)
     else:
-        source_mask = (small > threshold).astype(np.uint8)
+        raw_mask = (small > threshold).astype(np.uint8)
     if kernel_size > 1:
         kernel = np.ones((kernel_size, kernel_size), dtype=np.uint8)
-        source_mask = cv2.morphologyEx(source_mask, cv2.MORPH_CLOSE, kernel)
+        raw_mask = cv2.morphologyEx(raw_mask, cv2.MORPH_CLOSE, kernel)
+    # Allocate 4 trailing zero bytes so native AVX2 gathers can read source_mask without copying 5MB.
+    padded = np.zeros(raw_mask.size + 4, dtype=np.uint8)
+    source_mask = padded[:raw_mask.size].reshape(raw_mask.shape)
+    np.copyto(source_mask, raw_mask)
     return source_mask
 
 
@@ -304,19 +313,28 @@ def refine_affine_registration(
         if kernel_size > 1:
             kernel = np.ones((kernel_size, kernel_size), dtype=np.uint8)
             source_mask = cv2.morphologyEx(source_mask, cv2.MORPH_CLOSE, kernel)
-    target_mask = (depth_piece > 0).astype(np.uint8)
-    if kernel_size > 1:
-        kernel = np.ones((kernel_size, kernel_size), dtype=np.uint8)
-        target_mask = cv2.morphologyEx(target_mask, cv2.MORPH_CLOSE, kernel)
-    target_height, target_width = target_mask.shape
-
+    target_height, target_width = depth_piece.shape
     regions = _affine_regions(values.get("rois"), target_width, target_height,
                               values.get("selected_regions"))
     rois = [box for _, box in regions]
     result["affine_scoring_region_ids"] = [region_id for region_id, _ in regions]
     if not rois:
-        result["affine_error"] = f"no valid affine scoring zones for depth shape {target_mask.shape}"
+        result["affine_error"] = f"no valid affine scoring zones for depth shape {depth_piece.shape}"
         return result
+
+    target_mask = np.zeros(depth_piece.shape, dtype=np.uint8)
+    if kernel_size <= 1:
+        for x0, y0, x1, y1 in rois:
+            np.greater(depth_piece[y0:y1, x0:x1], 0, out=target_mask[y0:y1, x0:x1])
+    else:
+        kernel = np.ones((kernel_size, kernel_size), dtype=np.uint8)
+        pad = kernel_size
+        for x0, y0, x1, y1 in rois:
+            px0, py0 = max(0, x0 - pad), max(0, y0 - pad)
+            px1, py1 = min(target_width, x1 + pad), min(target_height, y1 + pad)
+            local = (depth_piece[py0:py1, px0:px1] > 0).astype(np.uint8)
+            closed = cv2.morphologyEx(local, cv2.MORPH_CLOSE, kernel)
+            target_mask[y0:y1, x0:x1] = closed[y0 - py0:y1 - py0, x0 - px0:x1 - px0]
     # Native warpAffine is the production default. ROI sampling preserves
     # pixels but its coordinate arrays can cost more than the pixels saved.
     score_mode = values.get("score_mode", "full")

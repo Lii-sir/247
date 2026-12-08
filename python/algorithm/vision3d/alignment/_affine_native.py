@@ -99,6 +99,85 @@ def _load_projection_kernels():
         return None
 
 
+@lru_cache(maxsize=1)
+def _load_template_matcher():
+    try:
+        library = _raw_dll()
+        if library is None:
+            return None
+        fn = getattr(library, "match_binary_template_ccoeff", None)
+        if fn is None:
+            return None
+        fn.argtypes = (
+            c_void_p, c_size_t, c_size_t, c_size_t,
+            c_void_p, c_size_t, c_size_t, c_size_t,
+            c_void_p, c_void_p, c_void_p, c_void_p,
+        )
+        fn.restype = c_bool
+        return fn
+    except (AttributeError, OSError):
+        return None
+
+
+def match_binary_ccoeff(search: np.ndarray, template: np.ndarray):
+    """Exact bitpacked POPCNT equivalent of cv2.matchTemplate(..., TM_CCOEFF_NORMED) on {0, 255} masks."""
+    if (os.name != "nt"
+            or platform.machine().lower() not in {"amd64", "x86_64"}
+            or os.environ.get("YINXKJ_DISABLE_RUST_AFFINE") == "1"):
+        return None
+    fn = _load_template_matcher()
+    if fn is None:
+        return None
+    if (search.ndim != 2 or template.ndim != 2
+            or search.dtype != np.uint8 or template.dtype != np.uint8
+            or search.strides[1] != 1 or template.strides[1] != 1):
+        return None
+    sh, sw = int(search.shape[0]), int(search.shape[1])
+    th, tw = int(template.shape[0]), int(template.shape[1])
+    if tw <= 0 or th <= 0 or sw < tw or sh < th:
+        return None
+    s_stride = int(search.strides[0])
+    t_stride = int(template.strides[0])
+    if s_stride < sw or t_stride < tw:
+        return None
+    words_needed = sh * ((sw + 63) // 64 + 1) + th * ((tw + 63) // 64)
+    scratch = np.empty(max(1, words_needed), dtype=np.uint64)
+    out_score = c_double(0.0)
+    out_x = c_int32(0)
+    out_y = c_int32(0)
+    ok = fn(
+        search.ctypes.data, sw, sh, s_stride,
+        template.ctypes.data, tw, th, t_stride,
+        scratch.ctypes.data, byref(out_score), byref(out_x), byref(out_y),
+    )
+    if not ok:
+        return None
+    return float(out_score.value), int(out_x.value), int(out_y.value)
+
+
+def _has_trailing_zero_bytes(arr: np.ndarray, extra: int = 3) -> bool:
+    if not arr.flags.c_contiguous or arr.dtype != np.uint8:
+        return False
+    base = arr
+    while isinstance(base.base, np.ndarray):
+        base = base.base
+    raw_owner = base.base
+    try:
+        if isinstance(raw_owner, memoryview):
+            flat = np.frombuffer(raw_owner, dtype=np.uint8)
+        elif base is not arr and base.flags.c_contiguous and base.dtype == np.uint8:
+            flat = base.ravel()
+        else:
+            return False
+    except (BufferError, TypeError, ValueError):
+        return False
+    offset = arr.ctypes.data - flat.ctypes.data
+    end = offset + arr.nbytes
+    if offset < 0 or end + extra > flat.nbytes:
+        return False
+    return bool(np.all(flat[end:end + extra] == 0))
+
+
 def _avx2_opencv5_supported() -> bool:
     return (
         os.name == "nt"
@@ -200,9 +279,12 @@ def make_scorer(source, target, rois):
     kernel, batch, blocks, pattern_opt = library
 
     source_height, source_width = source.shape
-    source_buffer = np.empty(source.size + 3, dtype=np.uint8)
-    source_buffer[:-3].reshape(source.shape)[:] = source
-    source_buffer[-3:] = 0  # AVX2 gathers four bytes at each valid source pixel.
+    if _has_trailing_zero_bytes(source, 3):
+        source_buffer = source
+    else:
+        source_buffer = np.empty(source.size + 3, dtype=np.uint8)
+        source_buffer[:-3].reshape(source.shape)[:] = source
+        source_buffer[-3:] = 0  # AVX2 gathers four bytes at each valid source pixel.
     target_buffer = np.ascontiguousarray(target)
     roi_buffer = np.ascontiguousarray(rois, dtype=np.int32)
     source_ptr, target_ptr = source_buffer.ctypes.data, target_buffer.ctypes.data

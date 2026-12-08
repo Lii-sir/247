@@ -579,3 +579,198 @@ pub unsafe extern "C" fn optimize_affine_pattern(
     out_iters.write(iters);
     true
 }
+
+#[inline]
+#[target_feature(enable = "sse2")]
+unsafe fn sqrt_f64(v: f64) -> f64 {
+    let x = _mm_set_sd(v);
+    _mm_cvtsd_f64(_mm_sqrt_sd(x, x))
+}
+
+#[inline]
+unsafe fn pack_binary_row(
+    row: *const u8,
+    width: usize,
+    dst_words: *mut u64,
+    words_per_row: usize,
+) -> Option<u64> {
+    let mut ones_total: u64 = 0;
+    let mut w_idx = 0usize;
+    while w_idx < words_per_row {
+        let base_x = w_idx * 64;
+        let rem = width - base_x;
+        let mut word: u64 = 0;
+        if rem >= 64 {
+            let p = row.add(base_x);
+            let v0 = _mm256_loadu_si256(p.cast());
+            let v1 = _mm256_loadu_si256(p.add(32).cast());
+            let z = _mm256_setzero_si256();
+            let ff = _mm256_set1_epi8(-1);
+            let ok0 = _mm256_or_si256(_mm256_cmpeq_epi8(v0, z), _mm256_cmpeq_epi8(v0, ff));
+            let ok1 = _mm256_or_si256(_mm256_cmpeq_epi8(v1, z), _mm256_cmpeq_epi8(v1, ff));
+            if _mm256_movemask_epi8(ok0) != -1 || _mm256_movemask_epi8(ok1) != -1 {
+                return None;
+            }
+            let m0 = (_mm256_movemask_epi8(v0) as u32) as u64;
+            let m1 = (_mm256_movemask_epi8(v1) as u32) as u64;
+            word = m0 | (m1 << 32);
+        } else {
+            for b in 0..rem {
+                let px = *row.add(base_x + b);
+                if px == 255 {
+                    word |= 1u64 << b;
+                } else if px != 0 {
+                    return None;
+                }
+            }
+        }
+        ones_total += word.count_ones() as u64;
+        *dst_words.add(w_idx) = word;
+        w_idx += 1;
+    }
+    Some(ones_total)
+}
+
+/// Exact bitpacked POPCNT equivalent of `cv2.matchTemplate(..., TM_CCOEFF_NORMED)`
+/// for binary `{0, 255}` `search` and `template` arrays. Returns `false` if any pixel
+/// is outside `{0, 255}` or if `template` has zero variance, letting the caller fall back.
+///
+/// # Safety
+/// `search` has `sh` rows with byte stride `s_stride >= sw`. `tmpl` has `th` rows with
+/// byte stride `t_stride >= tw`. `scratch` must hold at least
+/// `sh * ((sw + 63) / 64 + 1) + th * ((tw + 63) / 64)` writable `u64`s.
+#[no_mangle]
+#[target_feature(enable = "avx2")]
+pub unsafe extern "C" fn match_binary_template_ccoeff(
+    search: *const u8,
+    sw: usize,
+    sh: usize,
+    s_stride: usize,
+    tmpl: *const u8,
+    tw: usize,
+    th: usize,
+    t_stride: usize,
+    scratch: *mut u64,
+    out_score: *mut f64,
+    out_x: *mut i32,
+    out_y: *mut i32,
+) -> bool {
+    if tw == 0 || th == 0 || sw < tw || sh < th {
+        return false;
+    }
+    let s_wpr = (sw + 63) / 64;
+    let s_stride_words = s_wpr + 1;
+    let t_wpr = (tw + 63) / 64;
+    let s_bits = scratch;
+    let t_bits = scratch.add(sh * s_stride_words);
+
+    for y in 0..sh {
+        let dst = s_bits.add(y * s_stride_words);
+        if pack_binary_row(search.add(y * s_stride), sw, dst, s_wpr).is_none() {
+            return false;
+        }
+        *dst.add(s_wpr) = 0;
+    }
+
+    let mut n_t_u64: u64 = 0;
+    for y in 0..th {
+        let dst = t_bits.add(y * t_wpr);
+        match pack_binary_row(tmpl.add(y * t_stride), tw, dst, t_wpr) {
+            Some(c) => n_t_u64 += c,
+            None => return false,
+        }
+    }
+
+    let n_total = (tw * th) as u64;
+    if n_t_u64 == 0 || n_t_u64 == n_total {
+        return false;
+    }
+
+    let n = n_total as f64;
+    let n_t = n_t_u64 as f64;
+    let var_t = n_t * (1.0 - n_t / n);
+    let tail_bits = tw & 63;
+    let last_mask: u64 = if tail_bits == 0 { !0u64 } else { (1u64 << tail_bits) - 1 };
+
+    let out_w = sw - tw + 1;
+    let out_h = sh - th + 1;
+    let mut best_score32 = f32::NEG_INFINITY;
+    let mut best_score64 = -1.0f64;
+    let mut best_x: i32 = 0;
+    let mut best_y: i32 = 0;
+
+    for dy in 0..out_h {
+        for dx in 0..out_w {
+            let word_off = dx >> 6;
+            let bit_shift = (dx & 63) as u32;
+            let mut n_s_u64: u64 = 0;
+            let mut n_st_u64: u64 = 0;
+
+            if bit_shift == 0 {
+                for r in 0..th {
+                    let sp = s_bits.add((dy + r) * s_stride_words + word_off);
+                    let tp = t_bits.add(r * t_wpr);
+                    let mut w = 0usize;
+                    while w + 1 < t_wpr {
+                        let sw_val = *sp.add(w);
+                        let tw_val = *tp.add(w);
+                        n_s_u64 += sw_val.count_ones() as u64;
+                        n_st_u64 += (sw_val & tw_val).count_ones() as u64;
+                        w += 1;
+                    }
+                    let sw_last = *sp.add(t_wpr - 1) & last_mask;
+                    let tw_last = *tp.add(t_wpr - 1);
+                    n_s_u64 += sw_last.count_ones() as u64;
+                    n_st_u64 += (sw_last & tw_last).count_ones() as u64;
+                }
+            } else {
+                let inv_shift = 64 - bit_shift;
+                for r in 0..th {
+                    let sp = s_bits.add((dy + r) * s_stride_words + word_off);
+                    let tp = t_bits.add(r * t_wpr);
+                    let mut w = 0usize;
+                    while w + 1 < t_wpr {
+                        let lo = *sp.add(w) >> bit_shift;
+                        let hi = *sp.add(w + 1) << inv_shift;
+                        let sw_val = lo | hi;
+                        let tw_val = *tp.add(w);
+                        n_s_u64 += sw_val.count_ones() as u64;
+                        n_st_u64 += (sw_val & tw_val).count_ones() as u64;
+                        w += 1;
+                    }
+                    let lo = *sp.add(t_wpr - 1) >> bit_shift;
+                    let hi = *sp.add(t_wpr) << inv_shift;
+                    let sw_last = (lo | hi) & last_mask;
+                    let tw_last = *tp.add(t_wpr - 1);
+                    n_s_u64 += sw_last.count_ones() as u64;
+                    n_st_u64 += (sw_last & tw_last).count_ones() as u64;
+                }
+            }
+
+            let score64 = if n_s_u64 == 0 || n_s_u64 == n_total {
+                0.0
+            } else {
+                let n_s = n_s_u64 as f64;
+                let var_s = n_s * (1.0 - n_s / n);
+                let denom = sqrt_f64(var_s * var_t);
+                if denom > 1e-15 {
+                    ((n_st_u64 as f64) - (n_s * n_t) / n) / denom
+                } else {
+                    0.0
+                }
+            };
+            let score32 = score64 as f32;
+            if score32 > best_score32 {
+                best_score32 = score32;
+                best_score64 = score64;
+                best_x = dx as i32;
+                best_y = dy as i32;
+            }
+        }
+    }
+
+    out_score.write(best_score64);
+    out_x.write(best_x);
+    out_y.write(best_y);
+    true
+}

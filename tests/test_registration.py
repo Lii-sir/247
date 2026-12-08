@@ -391,6 +391,21 @@ class AffineScoreTests(unittest.TestCase):
         )
         self.assertLessEqual(capped["affine_function_evaluations"], 5)
 
+    def test_binary_ccoeff_matches_opencv_match_template(self):
+        from algorithm.vision3d.alignment._affine_native import match_binary_ccoeff
+
+        rng = np.random.default_rng(20261208)
+        search = (rng.random((110, 145)) > 0.42).astype(np.uint8) * 255
+        tmpl = search[18:88, 23:115].copy()
+        tmpl[10:20, 15:30] = 255 - tmpl[10:20, 15:30]
+        sub = search[12:96, 17:123]
+        native = match_binary_ccoeff(sub, tmpl)
+        if native is not None:
+            score, mx, my = native
+            _, ref_score, _, (rx, ry) = cv2.minMaxLoc(cv2.matchTemplate(sub, tmpl, cv2.TM_CCOEFF_NORMED))
+            self.assertEqual((mx, my), (rx, ry))
+            self.assertAlmostEqual(score, float(ref_score), places=6)
+
 
 if __name__ == "__main__":
     unittest.main()

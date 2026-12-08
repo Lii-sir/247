@@ -101,11 +101,13 @@ class SharedBoardInputs:
                 if existing is None:
                     if not isinstance(source, np.ndarray) or source.ndim != 2 or not source.size or source.dtype.kind not in kinds:
                         raise ValueError(f"registration {name} must be a nonempty 2D integer array")
-                    handle = SharedMemory(create=True, size=source.nbytes)
+                    # Allocate 4 trailing zero bytes so native AVX2 4-byte gathers can read source in-place.
+                    handle = SharedMemory(create=True, size=source.nbytes + 4)
                     try:
                         target = np.ndarray(source.shape, dtype=source.dtype, buffer=handle.buf)
                         try:
                             np.copyto(target, source)
+                            np.ndarray(4, dtype=np.uint8, buffer=handle.buf, offset=source.nbytes)[:] = 0
                         finally:
                             del target
                         descriptor = dict(name=handle.name, dtype=source.dtype.str, shape=list(source.shape))
