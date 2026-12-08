@@ -22,6 +22,12 @@ class _PieceRequest:
     started: float = field(default_factory=time.perf_counter)
     timings: dict = field(default_factory=dict)
     registration_inputs: SharedBoardInputs = field(default_factory=SharedBoardInputs)
+    early_started: bool = False
+    early_depth: object = None
+    early_timings: object = None
+    early_reg_future: Future | None = None
+    early_depth_error: Exception | None = None
+    early_joint_started: float = 0.0
 
 
 @dataclass
@@ -31,6 +37,7 @@ class _Board:
     entries: dict = field(default_factory=dict)
     inflight: set = field(default_factory=set)
     mask_inputs: dict = field(default_factory=dict)
+    reg_ready: dict = field(default_factory=dict)
     piece_requests: dict[int, _PieceRequest] = field(default_factory=dict)
     terminals: dict = field(default_factory=dict)
 
@@ -164,6 +171,7 @@ class BoardPipeline:
     @staticmethod
     def _take_piece_cache(state, piece_id):
         state.entries.pop(piece_id, None)
+        state.reg_ready.pop(piece_id, None)
         return state.mask_inputs.pop(piece_id, None)
 
     def _submit_timed(self, pool, phase, timings, board_id, piece_id, request_id, function, *args, state=None):
@@ -206,6 +214,7 @@ class BoardPipeline:
                     previous_masks.close()
                 mask_inputs = state.mask_inputs[piece_id] = SharedBoardInputs()
                 state.entries.pop(piece_id, None)
+                state.reg_ready.pop(piece_id, None)
                 # Re-running 2D explicitly starts a new generation for this
                 # piece, superseding its earlier skip/failure diagnostics.
                 state.terminals.pop(piece_id, None)
@@ -411,6 +420,19 @@ class BoardPipeline:
                             with branch_lock:
                                 silver_ready = True
                                 start_cpu_2d = instances_ready and not cpu_2d_started
+                    elif phase == "reg_mask_prepare":
+                        reg_mask = value.get("registration_mask")
+                        if reg_mask is not None:
+                            reg_entry = {
+                                "registration_mask": reg_mask,
+                                "affine_source_mask": value.get("affine_source_mask"),
+                                "gray_image": value.get("gray_image"),
+                                "image_shape": list(value["image"].shape[:2]),
+                            }
+                            with self._lock:
+                                if self._current(state) and piece_id in state.inflight:
+                                    state.reg_ready[piece_id] = reg_entry
+                                    self._maybe_start_early_registration(state, piece_id)
                 except Exception as exc:
                     with branch_lock:
                         errors.append(exc)
@@ -488,16 +510,101 @@ class BoardPipeline:
                     raise ValueError("a 3D submission is already pending for this piece")
                 job = state.piece_requests[piece_id] = _PieceRequest(req, geometry, correction)
                 self._start_piece_if_ready(state, piece_id)
+                self._maybe_start_early_registration(state, piece_id)
         except (ValueError, TypeError) as exc:
             return self._completed(self._failure(
                 board_id, "invalid_piece", str(exc), piece_id, cmd="detect_3d_piece"))
         return job.completion
+
+    def _depth_reader(self, job):
+        use_external_depth = (
+            getattr(self.detector, "registration_process", None) is not None
+            and getattr(self.detector, "joint_measurement_process", None) is not None
+            and type(self.detector).__name__ == "DetectBoard"
+            and "_read_3d" not in self.detector.__dict__
+            and isinstance(job.request.get("shm_name"), str)
+        )
+        if use_external_depth:
+            def read_depth_fn(req):
+                from multiprocessing.shared_memory import SharedMemory
+                from transport.depth_input import validate_depth_input
+                name, size, width, height = validate_depth_input(req)
+                handle = SharedMemory(name=name)
+                try:
+                    if handle.size < size:
+                        raise ValueError("shared depth buffer is smaller than data_size")
+                finally:
+                    handle.close()
+                return dict(_external_shm=True, descriptor=dict(name=name, dtype="<u2", shape=[height, width]))
+            return read_depth_fn
+        return self.detector._read_3d
+
+    def _maybe_start_early_registration(self, state, piece_id):
+        """Start 3D registration as soon as 2D threshold masks and 3D depth arrive, overlapping with 2D GPU."""
+        if (not self._current(state) or piece_id not in state.inflight
+                or piece_id not in state.reg_ready):
+            return
+        job = state.piece_requests.get(piece_id)
+        if job is None or job.early_started:
+            return
+        if (getattr(self.detector, "registration_process", None) is None
+                or not hasattr(self.detector, "submit_registration")):
+            return
+        reg_entry = state.reg_ready[piece_id]
+        job.early_started = True
+        read_depth_fn = self._depth_reader(job)
+
+        def is_current():
+            with self._lock:
+                return self._current(state)
+
+        def early_decoded(future):
+            with self._lock:
+                if not self._current(state) or state.piece_requests.get(piece_id) is not job:
+                    return
+                try:
+                    depth = future.result()
+                except Exception as exc:
+                    job.early_depth_error = exc
+                    if piece_id not in state.inflight:
+                        self._start_piece_if_ready(state, piece_id)
+                    return
+                try:
+                    job.early_joint_started = time.perf_counter()
+                    job.early_timings = PipelineTimings({}, origin=job.started, timeline={})
+                    if isinstance(depth, dict) and depth.get("_external_shm"):
+                        job.registration_inputs.register_external("depth", depth["descriptor"])
+                        depth = None
+                    job.early_depth = depth
+                    metadata = dict(board_id=state.board_id, piece_id=piece_id,
+                                    request_id=job.request.get("request_id"))
+                    reg_job = self.detector.submit_registration(
+                        self.registration_pool, job.registration_inputs,
+                        piece_id, reg_entry, depth, job.geometry, job.correction,
+                        job.early_timings, metadata, is_current,
+                    )
+                    job.early_reg_future = self._track_joint_job(reg_job)
+                except Exception as exc:
+                    failed_future = Future()
+                    failed_future.set_exception(exc)
+                    job.early_reg_future = failed_future
+                if piece_id not in state.inflight:
+                    self._start_piece_if_ready(state, piece_id)
+
+        try:
+            self._submit_timed(self.cpu_pool, "depth", job.timings, state.board_id, piece_id,
+                               job.request.get("request_id"), read_depth_fn,
+                               job.request, state=state).add_done_callback(early_decoded)
+        except Exception as exc:
+            job.early_depth_error = exc
 
     def _start_piece_if_ready(self, state, piece_id):
         if not self._current(state) or piece_id in state.inflight:
             return
         job = state.piece_requests.get(piece_id)
         if job is None:
+            return
+        if job.early_started and job.early_reg_future is None and job.early_depth_error is None:
             return
         terminal = state.terminals.get(piece_id)
         if terminal is not None:
@@ -541,6 +648,24 @@ class BoardPipeline:
                 except Exception as exc:
                     fail(exc, terminal=True)
 
+        if job.early_started:
+            if job.early_depth_error is not None:
+                fail(job.early_depth_error)
+                return
+            try:
+                inputs = JointSharedInputs(job.registration_inputs, state.mask_inputs[piece_id])
+                pending = self._submit_joint(
+                    state, job.geometry, entry, job.early_depth, job.correction,
+                    inputs, job.early_timings, job.request.get("request_id"),
+                    prestarted_registration=job.early_reg_future,
+                )
+                pending.add_done_callback(
+                    lambda result: measured(result, job.early_timings, job.early_joint_started)
+                )
+            except Exception as exc:
+                fail(exc, terminal=True)
+            return
+
         def decoded(future):
             with self._lock:
                 if not self._current(state):
@@ -565,27 +690,7 @@ class BoardPipeline:
                 except Exception as exc:
                     fail(exc, terminal=True)
 
-        use_external_depth = (
-            getattr(self.detector, "registration_process", None) is not None
-            and getattr(self.detector, "joint_measurement_process", None) is not None
-            and type(self.detector).__name__ == "DetectBoard"
-            and "_read_3d" not in self.detector.__dict__
-            and isinstance(job.request.get("shm_name"), str)
-        )
-        if use_external_depth:
-            def read_depth_fn(req):
-                from multiprocessing.shared_memory import SharedMemory
-                from transport.depth_input import validate_depth_input
-                name, size, width, height = validate_depth_input(req)
-                handle = SharedMemory(name=name)
-                try:
-                    if handle.size < size:
-                        raise ValueError("shared depth buffer is smaller than data_size")
-                finally:
-                    handle.close()
-                return dict(_external_shm=True, descriptor=dict(name=name, dtype="<u2", shape=[height, width]))
-        else:
-            read_depth_fn = self.detector._read_3d
+        read_depth_fn = self._depth_reader(job)
 
         try:
             self._submit_timed(self.cpu_pool, "depth", job.timings, state.board_id, piece_id,
@@ -612,7 +717,8 @@ class BoardPipeline:
         if not job.completion.done():
             job.completion.set_result(response)
 
-    def _submit_joint(self, state, piece, entry, depth, correction, inputs, timings, request_id):
+    def _submit_joint(self, state, piece, entry, depth, correction, inputs, timings, request_id,
+                      *, prestarted_registration=None):
         """Chain the per-piece registration and measurement worker pools."""
         output = Future()
         piece_id = int(piece["piece_id"])
@@ -645,6 +751,9 @@ class BoardPipeline:
             except Exception as exc:
                 output.set_exception(exc)
 
+        if prestarted_registration is not None:
+            prestarted_registration.add_done_callback(registered)
+            return output
         job = self.detector.submit_registration(self.registration_pool, inputs.board_inputs,
             piece_id, entry, depth, piece, correction, timings, metadata, is_current)
         self._track_joint_job(job).add_done_callback(registered)
@@ -681,6 +790,7 @@ class BoardPipeline:
         state.piece_requests.clear()
         state.entries.clear()
         state.mask_inputs.clear()
+        state.reg_ready.clear()
         state.terminals.clear()
 
     def release_board(self, board_id):
