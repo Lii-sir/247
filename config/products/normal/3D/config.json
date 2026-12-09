@@ -10,17 +10,18 @@
         "worker_budget": 80,
         "cpu_workers": 6,
         "main_reserved_physical_cores": 4,
-        "registration_workers": 8,
+        "unified_3d_pool": true,
+        "registration_workers": 10,
         "registration_affinity": {
           "enabled": true,
-          "physical_cores": 8
+          "physical_cores": 10
         },
-        "joint_workers": 5,
+        "joint_workers": 10,
         "joint_affinity": {
           "enabled": true,
           "physical_cores": 10
         },
-        "instance_workers": 2
+        "instance_workers": 1
       }
     }
   },

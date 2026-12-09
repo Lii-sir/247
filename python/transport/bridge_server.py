@@ -243,6 +243,9 @@ class AlgorithmServer:
         if joint_affinity["enabled"] and joint > joint_affinity["physical_cores"]:
             raise ValueError("joint_workers cannot exceed joint_affinity.physical_cores")
         instance_workers = self._thread_count("instance_workers", values_3d.get("instance_workers", 1))
+        unified_3d_pool = values_3d.get("unified_3d_pool", False)
+        if type(unified_3d_pool) is not bool:
+            raise ValueError("unified_3d_pool must be boolean")
         main_reserved = values_3d.get("main_reserved_physical_cores", 0)
         if type(main_reserved) is not int or main_reserved < 0:
             raise ValueError("main_reserved_physical_cores must be a nonnegative integer")
@@ -281,6 +284,7 @@ class AlgorithmServer:
             "cpu_process_affinity": cpu_affinity,
             "joint_affinity": joint_affinity,
             "instance_workers": instance_workers,
+            "unified_3d_pool": unified_3d_pool,
             "main_reserved_physical_cores": main_reserved,
             "effective_workers": effective_total,
         }
@@ -370,11 +374,18 @@ class AlgorithmServer:
         self.threading_info["joint_measurement_execution"] = {"ready": False, "backend": "process"}
         # Pin enabled pools before starting unpinned pools, so the latter
         # inherit the remaining CPU set instead of overlapping reserved cores.
-        specifications = [
-            ("registration", RegistrationProcesses, settings["registration_workers"], settings["registration_affinity"]),
-            ("cpu_2d", Cpu2DProcesses, settings["cpu_process_workers"], settings["cpu_process_affinity"]),
-            ("joint_measurement", JointMeasurementProcesses, settings["joint_workers"], settings["joint_affinity"]),
-        ]
+        unified_3d = bool(settings.get("unified_3d_pool", False))
+        if unified_3d:
+            specifications = [
+                ("cpu_2d", Cpu2DProcesses, settings["cpu_process_workers"], settings["cpu_process_affinity"]),
+                ("joint_measurement", JointMeasurementProcesses, settings["joint_workers"], settings["joint_affinity"]),
+            ]
+        else:
+            specifications = [
+                ("registration", RegistrationProcesses, settings["registration_workers"], settings["registration_affinity"]),
+                ("cpu_2d", Cpu2DProcesses, settings["cpu_process_workers"], settings["cpu_process_affinity"]),
+                ("joint_measurement", JointMeasurementProcesses, settings["joint_workers"], settings["joint_affinity"]),
+            ]
         specifications.sort(key=lambda item: not item[3]["enabled"])
         try:
             reserved_main = []
@@ -398,7 +409,14 @@ class AlgorithmServer:
                 self._cpu_process_order.append(service)
                 setattr(self, role+"_process", service)
                 setattr(self.board, role+"_process", service)
-                self.threading_info[role+"_execution"] = dict(ready=True, **service.info)
+                info = dict(ready=True, **service.info)
+                if unified_3d and role == "joint_measurement":
+                    info["unified_3d_pool"] = True
+                    self.registration_process = service
+                    self.board.registration_process = service
+                    self.board.unified_3d_process = service
+                    self.threading_info["registration_execution"] = dict(info)
+                self.threading_info[role+"_execution"] = info
             if os.name == "nt":
                 from algorithm.execution.cpu_partition import current_cpus
                 self.threading_info["main_cpu_ids"] = current_cpus()
@@ -425,6 +443,7 @@ class AlgorithmServer:
             self.board.registration_process = None
             self.board.cpu_2d_process = None
             self.board.joint_measurement_process = None
+            self.board.unified_3d_process = None
         if self.pipeline is not None:
             self.pipeline.drain_joint_jobs()
         if errors:

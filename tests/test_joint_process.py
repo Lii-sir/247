@@ -356,9 +356,11 @@ class JointProcessStructureTests(unittest.TestCase):
                 patch('algorithm.execution.cpu_partition.current_cpus',side_effect=lambda:list(available)):
             server._configure_cpu_processes(settings)
         groups = [set(server.threading_info[role+'_execution']['workers'][0]['cpu_ids'])
-                  for role in ('registration','cpu_2d','joint_measurement')]
+                  for role in ('cpu_2d','joint_measurement')]
         groups.append(set(server.threading_info['main_cpu_ids']))
-        self.assertEqual([16,4,20,8], [len(group) for group in groups])
+        self.assertEqual([4, 20, 24], [len(group) for group in groups])
+        self.assertEqual(set(server.threading_info['registration_execution']['workers'][0]['cpu_ids']), groups[1])
+        self.assertTrue(server.threading_info['joint_measurement_execution']['unified_3d_pool'])
         self.assertTrue(set(server.threading_info['main_reserved_cpu_ids']).issubset(groups[-1]))
         self.assertEqual('cpu_2d',starts[0])
         for i, group in enumerate(groups):

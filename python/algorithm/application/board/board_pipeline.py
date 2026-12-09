@@ -754,6 +754,16 @@ class BoardPipeline:
         if prestarted_registration is not None:
             prestarted_registration.add_done_callback(registered)
             return output
+        if (getattr(self.detector, "unified_3d_process", None) is not None
+                and hasattr(self.detector, "submit_combined_3d")
+                and "submit_registration" not in self.detector.__dict__
+                and "submit_joint_measurement" not in self.detector.__dict__):
+            job = self.detector.submit_combined_3d(
+                self.joint_pool, inputs, piece_id, entry, depth, piece,
+                correction, timings, metadata, is_current,
+            )
+            self._track_joint_job(job).add_done_callback(measured)
+            return output
         job = self.detector.submit_registration(self.registration_pool, inputs.board_inputs,
             piece_id, entry, depth, piece, correction, timings, metadata, is_current)
         self._track_joint_job(job).add_done_callback(registered)
@@ -761,8 +771,13 @@ class BoardPipeline:
 
     @staticmethod
     def _with_joint_timings(piece, timings, started):
-        timings["joint_queue_ms"] = timings["registration_queue_ms"]
-        timings["joint_phase_ms"] = timings["registration_phase_ms"] + timings["joint_measurement_phase_ms"]
+        timings["joint_queue_ms"] = timings.get(
+            "registration_queue_ms", timings.get("joint_measurement_queue_ms", 0.0)
+        )
+        timings["joint_phase_ms"] = (
+            timings.get("registration_phase_ms", 0.0)
+            + timings.get("joint_measurement_phase_ms", 0.0)
+        )
         timings["joint_pipeline_ms"] = (time.perf_counter() - started) * 1000
         piece.setdefault("timings", {}).update(timings)
         return piece

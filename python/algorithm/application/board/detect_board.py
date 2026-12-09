@@ -1027,6 +1027,18 @@ class DetectBoard(JointGeometry):
             registration, correction, self.height_config, self.min_component_area,
             self.crop_roi, self.wire_rois, timings, metadata, is_current, self.log)
 
+    def submit_combined_3d(self, preparation_pool, inputs, piece_id, entry, depth,
+                           piece, correction, timings, metadata, is_current):
+        service = getattr(self, "unified_3d_process", None) or getattr(self, "joint_measurement_process", None)
+        if service is None or not hasattr(service, "submit_combined"):
+            raise RuntimeError("unified 3D processes must be initialized before single-hop 3D detection")
+        return service.submit_combined(
+            preparation_pool, inputs, piece_id, entry, depth, piece, correction,
+            self.registration_config, self.dynamic_affine_config,
+            self.height_config, self.min_component_area,
+            self.crop_roi, self.wire_rois, timings, metadata, is_current, self.log,
+        )
+
 
     @staticmethod
     def finalize_joint_piece(piece: Dict[str, Any], entry: Dict[str, Any]) -> Dict[str, Any]:

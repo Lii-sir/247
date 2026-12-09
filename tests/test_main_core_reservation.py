@@ -61,12 +61,12 @@ class MainCoreReservationTests(unittest.TestCase):
             server._configure_cpu_processes(settings)
         info=server.threading_info
         groups={role:set(info[role+'_execution']['workers'][0]['cpu_ids'])
-                for role in ('registration','cpu_2d','joint_measurement')}
+                for role in ('cpu_2d','joint_measurement')}
         groups['main']=set(info['main_cpu_ids'])
-        self.assertEqual(set(range(8)),groups['main'])
+        self.assertEqual(set(range(8)) | set(range(24,32)),groups['main'])
         self.assertEqual(set(range(8,12)),groups['cpu_2d'])
-        self.assertEqual(set(range(12,22)),groups['registration'])
-        self.assertEqual(set(range(22,32)),groups['joint_measurement'])
+        self.assertEqual(set(range(12,24)),groups['joint_measurement'])
+        self.assertEqual(groups['joint_measurement'],set(info['registration_execution']['workers'][0]['cpu_ids']))
         self.assertEqual(set(range(8)),set(info['main_reserved_cpu_ids']))
         self.assertEqual('cpu_2d',starts[0])
         for role,cpus in groups.items():
@@ -97,7 +97,8 @@ class MainCoreReservationTests(unittest.TestCase):
         with patch('algorithm.execution.cpu_partition.physical_cores',return_value=cores), \
                 patch('algorithm.execution.cpu_partition.current_cpus',side_effect=lambda:list(available)), \
                 patch('algorithm.execution.processes.cpu_2d_process.Cpu2DProcesses',side_effect=create), \
-                patch('algorithm.execution.processes.registration_process.RegistrationProcesses',side_effect=RuntimeError('3D startup failed')):
+                patch('algorithm.execution.processes.registration_process.RegistrationProcesses',side_effect=RuntimeError('3D startup failed')), \
+                patch('algorithm.execution.processes.joint_process.JointMeasurementProcesses',side_effect=RuntimeError('3D startup failed')):
             with self.assertRaisesRegex(RuntimeError,'3D startup failed'):server._configure_cpu_processes(settings)
         service.close.assert_called_once()
         self.assertEqual(list(range(32)),available)
