@@ -431,8 +431,8 @@ fn abs_f32(v: f32) -> f32 {
     if v < 0.0 { -v } else { v }
 }
 
-/// Evaluate the exact 6-parameter affine loss (mean ROI mismatch + shear penalty)
-/// using the prebuilt block-mask tables. Returns `f64::INFINITY` if singular or out of range.
+/// Evaluate the exact 6-parameter affine loss with branch-and-bound early exit.
+/// Returns `f64::INFINITY` if singular, out of range, or provably >= `cutoff`.
 #[inline]
 #[target_feature(enable = "avx2,fma")]
 unsafe fn eval_pattern_candidate(
@@ -444,11 +444,14 @@ unsafe fn eval_pattern_candidate(
     tiles: *const u64,
     target_masks: *const u64,
     rois: *const i32,
+    roi_order: &mut [usize; 16],
+    roi_block_bases: &[usize; 16],
     areas: &[f64; 16],
     roi_count: usize,
     p: &[f64; 6],
     penalty_weight: f64,
     inv_shear_sq: f64,
+    cutoff: f64,
 ) -> f64 {
     let sx = p[0];
     let sy = p[1];
@@ -456,6 +459,15 @@ unsafe fn eval_pattern_candidate(
     let kyx = p[3];
     let cx = p[4];
     let cy = p[5];
+    let penalty = penalty_weight * ((kxy * kxy + kyx * kyx) * inv_shear_sq);
+    let max_sum_zones = if cutoff.is_finite() {
+        (cutoff - penalty) * (roi_count as f64)
+    } else {
+        f64::INFINITY
+    };
+    if max_sum_zones <= 0.0 {
+        return f64::INFINITY;
+    }
     let m02 = cx - sx * 1000.0 - kxy * 400.0;
     let m12 = cy - kyx * 1000.0 - sy * 400.0;
     let det = sx * sy - kxy * kyx;
@@ -473,7 +485,7 @@ unsafe fn eval_pattern_candidate(
         }
     }
     let mut counts = [0u32; 16];
-    affine_blocks::score_affine_block_masks(
+    let completed = affine_blocks::score_affine_block_masks_bounded(
         source,
         sw,
         sh,
@@ -483,16 +495,39 @@ unsafe fn eval_pattern_candidate(
         target_masks,
         inv.as_ptr(),
         rois,
+        roi_order,
+        roi_block_bases,
+        areas,
         roi_count,
-        counts.as_mut_ptr(),
+        max_sum_zones,
+        &mut counts,
     );
-    let mut sum_zones = 0.0f64;
-    for i in 0..roi_count {
-        sum_zones += (*counts.get_unchecked(i) as f64) / *areas.get_unchecked(i);
+    if !completed {
+        return f64::INFINITY;
     }
-    let mean_zone = sum_zones / (roi_count as f64);
-    let penalty = penalty_weight * ((kxy * kxy + kyx * kyx) * inv_shear_sq);
-    mean_zone + penalty
+    // Sum in canonical ROI index order 0..roi_count for bit-for-bit FP parity.
+    let mut sum_zones = 0.0f64;
+    let mut zone_losses = [0.0f64; 16];
+    for i in 0..roi_count {
+        let zl = (*counts.get_unchecked(i) as f64) / *areas.get_unchecked(i);
+        *zone_losses.get_unchecked_mut(i) = zl;
+        sum_zones += zl;
+    }
+    let val = sum_zones / (roi_count as f64) + penalty;
+    if val < cutoff {
+        // Keep highest-loss ROI first to maximize future early-exit pruning.
+        for i in 0..roi_count {
+            for j in (i + 1)..roi_count {
+                let oi = *roi_order.get_unchecked(i);
+                let oj = *roi_order.get_unchecked(j);
+                if *zone_losses.get_unchecked(oj) > *zone_losses.get_unchecked(oi) {
+                    *roi_order.get_unchecked_mut(i) = oj;
+                    *roi_order.get_unchecked_mut(j) = oi;
+                }
+            }
+        }
+    }
+    val
 }
 
 /// Run translation-first Hooke-Jeeves pattern search directly on the native AVX2 block-mask scorer.
@@ -533,6 +568,10 @@ pub unsafe extern "C" fn optimize_affine_pattern(
         return false;
     }
     let mut areas = [1.0f64; 16];
+    let mut roi_order = [0usize; 16];
+    let mut roi_block_bases = [0usize; 16];
+    let vector_end = tw / 16 * 16;
+    let mut block_base = 0usize;
     for i in 0..roi_count {
         let [x0, y0, x1, y1] = rois.add(i * 4).cast::<[i32; 4]>().read();
         let area = ((x1 - x0) as f64) * ((y1 - y0) as f64);
@@ -540,6 +579,11 @@ pub unsafe extern "C" fn optimize_affine_pattern(
             return false;
         }
         *areas.get_unchecked_mut(i) = area;
+        *roi_order.get_unchecked_mut(i) = i;
+        *roi_block_bases.get_unchecked_mut(i) = block_base;
+        let vr = x1.min(vector_end);
+        let bpr = if x0 < vr { ((vr - x0 + 63) / 64) as usize } else { 0usize };
+        block_base += ((y1 - y0) as usize) * bpr;
     }
     let lo = lower.cast::<[f64; 6]>().read();
     let hi = upper.cast::<[f64; 6]>().read();
@@ -561,8 +605,9 @@ pub unsafe extern "C" fn optimize_affine_pattern(
     } else if max_evals > 0 {
         evals += 1;
         eval_pattern_candidate(
-            source, sw, sh, target, tw, tiles, target_masks, rois, &areas, roi_count,
-            &x, penalty_weight, inv_shear_sq,
+            source, sw, sh, target, tw, tiles, target_masks, rois,
+            &mut roi_order, &roi_block_bases, &areas, roi_count,
+            &x, penalty_weight, inv_shear_sq, f64::INFINITY,
         )
     } else {
         f64::INFINITY
@@ -592,8 +637,9 @@ pub unsafe extern "C" fn optimize_affine_pattern(
                 *x.get_unchecked_mut(idx) = xp;
                 evals += 1;
                 let vp = eval_pattern_candidate(
-                    source, sw, sh, target, tw, tiles, target_masks, rois, &areas, roi_count,
-                    &x, penalty_weight, inv_shear_sq,
+                    source, sw, sh, target, tw, tiles, target_masks, rois,
+                    &mut roi_order, &roi_block_bases, &areas, roi_count,
+                    &x, penalty_weight, inv_shear_sq, best - tol,
                 );
                 if vp < best - tol {
                     best = vp;
@@ -607,8 +653,9 @@ pub unsafe extern "C" fn optimize_affine_pattern(
                 *x.get_unchecked_mut(idx) = xm;
                 evals += 1;
                 let vm = eval_pattern_candidate(
-                    source, sw, sh, target, tw, tiles, target_masks, rois, &areas, roi_count,
-                    &x, penalty_weight, inv_shear_sq,
+                    source, sw, sh, target, tw, tiles, target_masks, rois,
+                    &mut roi_order, &roi_block_bases, &areas, roi_count,
+                    &x, penalty_weight, inv_shear_sq, best - tol,
                 );
                 if vm < best - tol {
                     best = vm;
@@ -640,8 +687,9 @@ pub unsafe extern "C" fn optimize_affine_pattern(
                 }
                 evals += 1;
                 let v_pat = eval_pattern_candidate(
-                    source, sw, sh, target, tw, tiles, target_masks, rois, &areas, roi_count,
-                    &x_pat, penalty_weight, inv_shear_sq,
+                    source, sw, sh, target, tw, tiles, target_masks, rois,
+                    &mut roi_order, &roi_block_bases, &areas, roi_count,
+                    &x_pat, penalty_weight, inv_shear_sq, best - tol,
                 );
                 if v_pat < best - tol {
                     base_x = x;

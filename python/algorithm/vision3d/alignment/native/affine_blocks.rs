@@ -601,3 +601,177 @@ pub unsafe extern "C" fn score_affine_block_masks(
         output.add(index).write(total);
     }
 }
+
+
+/// Branch-and-bound bounded variant of `score_affine_block_masks` for pattern search.
+///
+/// Visits ROIs in `roi_order[0..count]` and aborts as soon as the accumulated
+/// normalized mismatch strictly exceeds `max_sum_zones`. When it returns `true`,
+/// `counts[index]` holds the exact mismatch count for every ROI (identical to
+/// `score_affine_block_masks`).
+///
+/// # Safety
+/// Same buffer requirements as `score_affine_block_masks`; `roi_order` must be
+/// a permutation of `0..count` and `roi_block_bases[i]` must match the layout
+/// built by `build_affine_block_masks`.
+#[target_feature(enable = "avx2,fma")]
+pub(crate) unsafe fn score_affine_block_masks_bounded(
+    source: *const u8,
+    sw: i32,
+    sh: i32,
+    target: *const u8,
+    tw: i32,
+    tiles: *const u64,
+    target_masks: *const u64,
+    inverse: *const f32,
+    rois: *const i32,
+    roi_order: &[usize; 16],
+    roi_block_bases: &[usize; 16],
+    areas: &[f64; 16],
+    count: usize,
+    max_sum_zones: f64,
+    counts: &mut [u32; 16],
+) -> bool {
+    const BAND_ROWS: i32 = 8;
+    if max_sum_zones <= 0.0 {
+        return false;
+    }
+    let [a, b, c, d, e, f] = inverse.cast::<[f32; 6]>().read();
+    let stride = (sw as usize).div_ceil(TILE_X) + 1;
+    let ax = _mm_set_ss(a);
+    let ay = _mm_set_ss(d);
+    let vx = _mm256_set1_ps(a);
+    let vy = _mm256_set1_ps(d);
+    let width = _mm256_set1_epi32(sw);
+    let height = _mm256_set1_epi32(sh);
+    let mask255 = _mm256_set1_epi32(255);
+    let one32 = _mm256_set1_epi32(1);
+    let lanes = _mm256_setr_ps(0., 1., 2., 3., 4., 5., 6., 7.);
+    let step = _mm256_set1_ps(8.);
+    let vector_end = tw / 16 * 16;
+
+    let mut sum_zones = 0.0f64;
+    for k in 0..count {
+        let rem = max_sum_zones - sum_zones;
+        if rem <= 0.0 {
+            return false;
+        }
+        let index = *roi_order.get_unchecked(k);
+        let area = *areas.get_unchecked(index);
+        let limit_f = rem * area;
+        let max_allowed = if !limit_f.is_finite() || limit_f >= ((u32::MAX - 2) as f64) {
+            u32::MAX
+        } else {
+            (limit_f as u32).saturating_add(1)
+        };
+        let [left, top, right, bottom] = rois.add(index * 4).cast::<[i32; 4]>().read();
+        let vector_right = right.min(vector_end);
+        let blocks_per_row = if left < vector_right {
+            ((vector_right - left + BLOCK_WIDTH - 1) / BLOCK_WIDTH) as usize
+        } else {
+            0usize
+        };
+        let roi_block_base = *roi_block_bases.get_unchecked(index);
+        let mut total = 0u32;
+        if blocks_per_row > 0 {
+            let mut y = top;
+            while y < bottom {
+                let band_end = (y + BAND_ROWS).min(bottom);
+                let band_h = (band_end - y) as usize;
+                let band_base = roi_block_base + ((y - top) as usize) * blocks_per_row;
+                if band_h >= 2 {
+                    let y0_bx = _mm_set_ss((y as f32) * b + c);
+                    let y0_by = _mm_set_ss((y as f32) * e + f);
+                    let y1 = band_end - 1;
+                    let y1_bx = _mm_set_ss((y1 as f32) * b + c);
+                    let y1_by = _mm_set_ss((y1 as f32) * e + f);
+                    for b_idx in 0..blocks_per_row {
+                        let bx0 = left + (b_idx as i32) * BLOCK_WIDTH;
+                        let bx1 = (bx0 + BLOCK_WIDTH).min(vector_right);
+                        let blen = (bx1 - bx0) as u32;
+                        let sx_tl = coordinate(bx0, ax, y0_bx);
+                        let sy_tl = coordinate(bx0, ay, y0_by);
+                        let sx_tr = coordinate(bx1 - 1, ax, y0_bx);
+                        let sy_tr = coordinate(bx1 - 1, ay, y0_by);
+                        let sx_bl = coordinate(bx0, ax, y1_bx);
+                        let sy_bl = coordinate(bx0, ay, y1_by);
+                        let sx_br = coordinate(bx1 - 1, ax, y1_bx);
+                        let sy_br = coordinate(bx1 - 1, ay, y1_by);
+                        let min_sx = sx_tl.min(sx_tr).min(sx_bl).min(sx_br);
+                        let max_sx = sx_tl.max(sx_tr).max(sx_bl).max(sx_br);
+                        let min_sy = sy_tl.min(sy_tr).min(sy_bl).min(sy_br);
+                        let max_sy = sy_tl.max(sy_tr).max(sy_bl).max(sy_br);
+                        if let Some(val) =
+                            classify_block(tiles, sw, sh, stride, min_sx, max_sx, min_sy, max_sy)
+                        {
+                            let mut ones = 0u32;
+                            let mut ptr = target_masks.add(band_base + b_idx);
+                            for _ in 0..band_h {
+                                ones += (*ptr).count_ones();
+                                ptr = ptr.add(blocks_per_row);
+                            }
+                            total += if val == 0 {
+                                ones
+                            } else {
+                                blen * (band_h as u32) - ones
+                            };
+                        } else {
+                            for r in 0..band_h {
+                                let ry = y + (r as i32);
+                                let r_bx = _mm_set_ss((ry as f32) * b + c);
+                                let r_by = _mm_set_ss((ry as f32) * e + f);
+                                let r_vbx = _mm256_set1_ps((ry as f32) * b + c);
+                                let r_vby = _mm256_set1_ps((ry as f32) * e + f);
+                                let mask64 = *target_masks.add(band_base + r * blocks_per_row + b_idx);
+                                total += score_single_row_block(
+                                    source, sw, sh, tiles, stride, mask64, bx0, bx1, ax, ay, r_bx,
+                                    r_by, vx, vy, r_vbx, r_vby, width, height, mask255, one32,
+                                    lanes, step,
+                                );
+                            }
+                        }
+                    }
+                } else {
+                    let r_bx = _mm_set_ss((y as f32) * b + c);
+                    let r_by = _mm_set_ss((y as f32) * e + f);
+                    let r_vbx = _mm256_set1_ps((y as f32) * b + c);
+                    let r_vby = _mm256_set1_ps((y as f32) * e + f);
+                    for b_idx in 0..blocks_per_row {
+                        let bx0 = left + (b_idx as i32) * BLOCK_WIDTH;
+                        let bx1 = (bx0 + BLOCK_WIDTH).min(vector_right);
+                        let mask64 = *target_masks.add(band_base + b_idx);
+                        total += score_single_row_block(
+                            source, sw, sh, tiles, stride, mask64, bx0, bx1, ax, ay, r_bx, r_by, vx,
+                            vy, r_vbx, r_vby, width, height, mask255, one32, lanes, step,
+                        );
+                    }
+                }
+                if total > max_allowed {
+                    return false;
+                }
+                y = band_end;
+            }
+        }
+        let tail_start = left.max(vector_right);
+        if tail_start < right {
+            for y in top..bottom {
+                let row = target.add((y * tw) as usize);
+                let row_x = y as f32 * b;
+                let row_y = y as f32 * e;
+                let mut x = tail_start;
+                while x < right {
+                    let sx = round_coordinate(_mm_set_ss(((x as f32) * a + row_x) + c));
+                    let sy = round_coordinate(_mm_set_ss(((x as f32) * d + row_y) + f));
+                    total += pixel_loss(source, sw, sh, sx, sy, *row.add(x as usize));
+                    x += 1;
+                }
+                if total > max_allowed {
+                    return false;
+                }
+            }
+        }
+        *counts.get_unchecked_mut(index) = total;
+        sum_zones += (total as f64) / area;
+    }
+    true
+}
