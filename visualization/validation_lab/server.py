@@ -32,6 +32,7 @@ sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(ROOT / "python"))
 from detect_and_view import ProtocolClient, algorithm_request, mapped_depth_piece, mapped_file, save_timing_csv, summarize_2d_latency
 from generate_report import render_report
+from algorithm.execution.processes.registration_process import SharedMemoryPool
 from algorithm.runtime.config import feature_parameters
 from algorithm.vision3d.depth.depth_preprocessing import preprocessing_parameters
 from algorithm.vision3d.depth.segment import SegmentationConfig
@@ -159,6 +160,8 @@ class Runner:
         self._startup_threading = None
         self._pitch = PitchPreparations()
         self._pitch_triggers = {}
+        self._depth_shm = SharedMemoryPool(max_blocks=24, max_bytes=128 * 1024 * 1024, min_bytes=65536)
+        self._manual_init_cache = None
         self._state_lock = threading.RLock()
         self._submission_lock = threading.Lock()
         self._stopping = threading.Event()
@@ -205,6 +208,7 @@ class Runner:
             for key in keys:
                 self._fail_pitch_trigger(key, "验证台正在停止")
             self._pitch.close()
+        self._depth_shm.close()
 
     def _ensure(self, request, progress, *, board_timeout_seconds=None):
         stamps = {p: [Path(p).stat().st_mtime_ns, Path(p).stat().st_size]
@@ -358,24 +362,55 @@ class Runner:
         Image.fromarray(piece.pixels).save(asset)
         return asset, piece.correction
 
+    def _prepare_manual_init(self, *, need_depth):
+        raw_init = self._init_request()
+        raw_text = raw_init["config_text"]
+        cache_key = (raw_text, bool(need_depth), os.name)
+        cached = self._manual_init_cache
+        if cached is not None and cached[0] == cache_key:
+            _, init_base, piece_count, settings, pitch_profile, affinity_note = cached
+            return dict(init_base), piece_count, settings, pitch_profile, affinity_note
+        init = dict(raw_init)
+        config = json.loads(raw_text)
+        piece_count = int(config["common_3d"]["parameters"]["input"]["piece_count"])
+        settings = preprocessing_parameters(config) if need_depth else None
+        pitch_profile = None
+        if need_depth:
+            segmentation = SegmentationConfig.from_dict(feature_parameters(config, "segmentation_3d"))
+            pitch_profile = self._pitch.profile(segmentation, settings)
+        affinity_note = fit_manual_affinity(config)
+        config.pop("smartray_pitch_3d", None)
+        init["config_text"] = json.dumps(config, ensure_ascii=True)
+        self._manual_init_cache = (cache_key, dict(init), piece_count, settings, pitch_profile, affinity_note)
+        return init, piece_count, settings, pitch_profile, affinity_note
+
+    def _map_pooled_depth(self, stack, pixels, piece_id, correction):
+        import numpy as np
+        height, width = pixels.shape
+        nbytes = int(height * width * 2)
+        handle = self._depth_shm.acquire(nbytes)
+        stack.callback(self._depth_shm.release, handle)
+        target = np.ndarray((height, width), dtype="<u2", buffer=handle.buf)
+        try:
+            np.copyto(target, pixels, casting="unsafe")
+        finally:
+            del target
+        return dict(piece_id=piece_id, shm_name=handle.name, data_format="uint16",
+                    data_size=nbytes, image_width=width, image_height=height, pitch_correction=correction)
+
     def run_manual(self, rows, board_id, mode, piece_id, count, folder, progress, *,
                    on_sent=None, on_finished=None, prepared_piece=None):
         board_id, images, depth = board_inputs(rows, board_id, mode, count, piece_id=piece_id)
         if mode == "manual_2d":
             with Image.open(images[0]["path"]) as image:
                 image.verify()
-        init = self._init_request()
-        config = json.loads(init["config_text"])
-        if int(config["common_3d"]["parameters"]["input"]["piece_count"]) != count:
+        init, cfg_piece_count, settings, pitch_profile, affinity_note = self._prepare_manual_init(
+            need_depth=bool(depth)
+        )
+        if cfg_piece_count != count:
             raise ValueError("配置片数已变，请刷新页面")
-        settings = preprocessing_parameters(config) if depth else None
-        if prepared_piece is not None:
-            segmentation = SegmentationConfig.from_dict(feature_parameters(config, "segmentation_3d"))
-            if prepared_piece.profile != self._pitch.profile(segmentation, settings):
-                raise ValueError("Pitch 配置或分片范围已变更，请重新启动流程")
-        affinity_note = fit_manual_affinity(config)
-        config.pop("smartray_pitch_3d", None)
-        init["config_text"] = json.dumps(config, ensure_ascii=True)
+        if prepared_piece is not None and prepared_piece.profile != pitch_profile:
+            raise ValueError("Pitch 配置或分片范围已变更，请重新启动流程")
         idle_timeout = float(os.environ.get("BRIDGE_BOARD_TIMEOUT_SECONDS", "90"))
         chosen = {r["piece_id"]: r["path"] for r in images}
         command = "detect_2d_piece" if mode == "manual_2d" else "detect_3d_piece"
@@ -386,7 +421,15 @@ class Runner:
         self._add_product_to_report(envelope)
         reply, request_id = {}, None
         with ExitStack() as submission, ExitStack() as stack:
-            # Serialize input preparation and pipe writes only. Response waits
+            pre_descriptor = None
+            if mode != "manual_2d" and prepared_piece is not None:
+                # Copy into a pre-faulted pooled SharedMemory slot outside the submission lock
+                # (matching host-PC zero-tobytes / zero-page-fault behavior).
+                progress(f"准备{label}输入")
+                pre_descriptor = self._map_pooled_depth(
+                    stack, prepared_piece.pixels, piece_id, prepared_piece.correction
+                )
+            # Serialize client readiness and pipe writes only. Response waits
             # and report generation belong to the individual jobs.
             submission.enter_context(self._submission_lock)
             startup = self._ensure(init, progress)
@@ -425,16 +468,18 @@ class Runner:
                         self._manual_boards.pop(board_id, None)
 
             stack.callback(finish_request)
-            progress(f"准备{label}输入")
-            if mode == "manual_2d":
-                descriptor = self.mapper(stack, Path(images[0]["path"]), "2d", piece_id)
-            elif prepared_piece is not None:
-                descriptor = mapped_depth_piece(stack, prepared_piece.pixels, piece_id, prepared_piece.correction)
+            if pre_descriptor is not None:
+                descriptor = pre_descriptor
             else:
-                asset, metadata = self._manual_piece_depth(Path(depth["path"]), piece_id, config, settings, folder, board_id)
-                descriptor = self.mapper(stack, asset, "3d", piece_id)
-                descriptor.update(piece_id=piece_id, pitch_correction=metadata)
-                envelope.update(image_3d=str(asset), image_3d_preprocessed=True)
+                progress(f"准备{label}输入")
+                if mode == "manual_2d":
+                    descriptor = self.mapper(stack, Path(images[0]["path"]), "2d", piece_id)
+                else:
+                    config = json.loads(init["config_text"])
+                    asset, metadata = self._manual_piece_depth(Path(depth["path"]), piece_id, config, settings, folder, board_id)
+                    descriptor = self.mapper(stack, asset, "3d", piece_id)
+                    descriptor.update(piece_id=piece_id, pitch_correction=metadata)
+                    envelope.update(image_3d=str(asset), image_3d_preprocessed=True)
             if self._stopping.is_set():
                 raise RuntimeError("验证台正在停止")
             if mode == "manual_2d":

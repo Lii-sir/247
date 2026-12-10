@@ -52,6 +52,8 @@ class PitchPreparations:
         self._boards = {}
         self._lock = threading.Lock()
         self._pool = ThreadPoolExecutor(2, thread_name_prefix="pitch-board")
+        self._processor_key = None
+        self._processor = None
         self._closed = False
 
     @staticmethod
@@ -110,7 +112,28 @@ class PitchPreparations:
             self._boards.pop(board)
 
     @staticmethod
-    def _prepare(scan, path, segmentation, settings):
+    def _close_processor(processor):
+        if processor is None:
+            return
+        if hasattr(processor, "close"):
+            processor.close()
+        elif hasattr(processor, "__exit__"):
+            processor.__exit__(None, None, None)
+
+    def _get_processor(self, settings):
+        key = (DepthPreprocessor, json.dumps(settings, sort_keys=True))
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("验证台正在停止")
+            if self._processor is not None and self._processor_key == key:
+                return self._processor
+            old = self._processor
+            self._processor = DepthPreprocessor(settings)
+            self._processor_key = key
+        self._close_processor(old)
+        return self._processor
+
+    def _prepare(self, scan, path, segmentation, settings):
         try:
             decode_started = time.perf_counter()
             raw_bytes = Path(path).read_bytes()
@@ -122,26 +145,26 @@ class PitchPreparations:
             depth_decode_ms = (time.perf_counter() - decode_started) * 1000.0
             pitch_board_started = time.perf_counter()
             pieces = segment_depth_image(raw, segmentation)
-            with DepthPreprocessor(settings) as processor:
-                for piece in pieces:
-                    if scan.cancelled.is_set():
-                        raise RuntimeError("整板深度准备已停止")
-                    # Match the DLL's full-width, piece-local projection.
-                    piece_started = time.perf_counter()
-                    source = raw[piece["y1"]:piece["y2"], :]
-                    pixels, correction = processor.prepare(source)
-                    if pixels is source:
-                        pixels = pixels.copy()
-                    now_perf = time.perf_counter()
-                    pitch_piece_ms = (now_perf - piece_started) * 1000.0
-                    pitch_board_elapsed_ms = (now_perf - pitch_board_started) * 1000.0
-                    scan.pieces[piece["piece_id"]].set_result(
-                        PreparedPiece(
-                            pixels, correction, time.time(), scan.key[-2:],
-                            depth_decode_ms=depth_decode_ms,
-                            pitch_piece_ms=pitch_piece_ms,
-                            pitch_board_elapsed_ms=pitch_board_elapsed_ms,
-                        ))
+            processor = self._get_processor(settings)
+            for piece in pieces:
+                if scan.cancelled.is_set():
+                    raise RuntimeError("整板深度准备已停止")
+                # Match the DLL's full-width, piece-local projection.
+                piece_started = time.perf_counter()
+                source = raw[piece["y1"]:piece["y2"], :]
+                pixels, correction = processor.prepare(source)
+                if pixels is source:
+                    pixels = pixels.copy()
+                now_perf = time.perf_counter()
+                pitch_piece_ms = (now_perf - piece_started) * 1000.0
+                pitch_board_elapsed_ms = (now_perf - pitch_board_started) * 1000.0
+                scan.pieces[piece["piece_id"]].set_result(
+                    PreparedPiece(
+                        pixels, correction, time.time(), scan.key[-2:],
+                        depth_decode_ms=depth_decode_ms,
+                        pitch_piece_ms=pitch_piece_ms,
+                        pitch_board_elapsed_ms=pitch_board_elapsed_ms,
+                    ))
         except Exception as error:
             for future in scan.pieces.values():
                 if not future.done():
@@ -166,4 +189,7 @@ class PitchPreparations:
         with self._lock:
             self._closed = True
             self._cancel_boards()
+            processor, self._processor = self._processor, None
+            self._processor_key = None
         self._pool.shutdown(wait=True)
+        self._close_processor(processor)
