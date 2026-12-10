@@ -499,6 +499,7 @@ class Runner:
                     board_id=board_id, piece_id=piece_id, submission_mode="manual", action=label,
                      ready_piece_ids=ready_pieces, pieces=1,
                     total_wall_ms=elapsed, error=(reply.get("message") or reply.get("error")) if not reply.get("ok") else None,
+                    pitch_timings=envelope.get("pitch_timings"),
                     two_d_latency=latency, skip_3d_reason=detail.get("skip_3d_reason"), note=affinity_note,
                     output_dir=str(folder), model_reused=startup.get("model_reused", False),
                     artifact_errors=artifact_errors)
@@ -1016,7 +1017,14 @@ class Handler(BaseHTTPRequestHandler):
                     update(status="failed", error=reason, pitch_waiting=False)
 
                 def dispatch(piece):
-                    update(pitch_waiting=False)
+                    update(
+                        pitch_waiting=False,
+                        pitch_timings={
+                            "depth_png_decode_ms": round(piece.depth_decode_ms, 3),
+                            "pitch_piece_ms": round(piece.pitch_piece_ms, 3),
+                            "pitch_board_elapsed_ms": round(piece.pitch_board_elapsed_ms, 3),
+                        },
+                    )
                     try:
                         self.server.pool.submit(execute, piece)
                     except RuntimeError as exc:

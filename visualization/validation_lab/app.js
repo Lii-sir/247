@@ -476,6 +476,12 @@ function showResult(id, job) {
       '\n用时 ' +
       (r.total_wall_ms / 1000).toFixed(2) +
       '秒';
+    if (r.pitch_timings && Number.isFinite(r.pitch_timings.depth_png_decode_ms)) {
+      const pt = r.pitch_timings;
+      $('summary').textContent +=
+        `\n深度PNG解码 ${pt.depth_png_decode_ms.toFixed(1)}ms · 单片Pitch ${pt.pitch_piece_ms.toFixed(1)}ms` +
+        (Number.isFinite(pt.pitch_board_elapsed_ms) ? `（整板Pitch累计 ${pt.pitch_board_elapsed_ms.toFixed(1)}ms）` : '');
+    }
     if (r.note) $('summary').textContent += '\n' + r.note;
   }
   if (job.product) $('summary').textContent += '\n型号 ' + job.product.label + ' · 配置 ' + job.product.version.slice(0, 12);
@@ -754,6 +760,7 @@ function trackRequest(id, timing) {
     const receivedAt = job.received_at ?? null;
     const submittedAt = job.submitted_at ?? timing.submittedAt;
     const pitchReadyAt = job.pitch_ready_at ?? null;
+    const pitchTimings = job.pitch_timings ?? job.result?.pitch_timings ?? timing.pitchTimings ?? null;
     const error = job.status === 'failed' ? job.error || '检测请求失败' : timing.error;
     let phase = timing.phase;
     if (Number.isFinite(receivedAt)) phase = 'received';
@@ -768,11 +775,12 @@ function trackRequest(id, timing) {
       timing.receivedAt === receivedAt &&
       timing.submittedAt === submittedAt &&
       timing.pitchReadyAt === pitchReadyAt &&
+      timing.pitchTimings === pitchTimings &&
       timing.error === error
     ) {
       return;
     }
-    Object.assign(timing, { phase, receivedAt, submittedAt, pitchReadyAt, error });
+    Object.assign(timing, { phase, receivedAt, submittedAt, pitchReadyAt, pitchTimings, error });
     refreshWorkflowControls();
   }).catch(error => {
     timing.phase = 'poll_failed';
@@ -1270,9 +1278,21 @@ function renderRequestTimes(table, timings, pitch) {
   table.hidden = !timings?.length;
   table.replaceChildren();
   if (table.hidden) return;
+  const hasPitchBreakdown =
+    pitch &&
+    timings.some(
+      t =>
+        t.pitchTimings &&
+        (Number.isFinite(t.pitchTimings.depth_png_decode_ms) ||
+          Number.isFinite(t.pitchTimings.pitch_piece_ms)),
+    );
   const header = document.createElement('thead'),
     columns = document.createElement('tr');
-  const names = pitch ? ['片号', 'Pitch 就绪', '3D 提交', '3D 返回'] : ['片号', '提交时间', '收到结果'];
+  const names = hasPitchBreakdown
+    ? ['片号', 'PNG解码', 'Pitch矫正', 'Pitch 就绪', '3D 提交', '3D 返回']
+    : pitch
+    ? ['片号', 'Pitch 就绪', '3D 提交', '3D 返回']
+    : ['片号', '提交时间', '收到结果'];
   for (const name of names) {
     const cell = document.createElement('th');
     cell.scope = 'col';
@@ -1303,6 +1323,17 @@ function renderRequestTimes(table, timings, pitch) {
       ? '读取失败'
       : '—';
     const values = [timing.piece_id];
+    if (hasPitchBreakdown) {
+      const pt = timing.pitchTimings;
+      values.push(
+        pt && Number.isFinite(pt.depth_png_decode_ms) ? pt.depth_png_decode_ms.toFixed(1) + 'ms' : '—',
+        pt && Number.isFinite(pt.pitch_piece_ms)
+          ? pt.pitch_piece_ms.toFixed(1) +
+            'ms' +
+            (Number.isFinite(pt.pitch_board_elapsed_ms) ? ' (累计' + pt.pitch_board_elapsed_ms.toFixed(1) + 'ms)' : '')
+          : '—',
+      );
+    }
     if (pitch) values.push(Number.isFinite(timing.pitchReadyAt) ? requestClock.format(timing.pitchReadyAt * 1000) : '—');
     values.push(submitted, received);
     for (const value of values) {
