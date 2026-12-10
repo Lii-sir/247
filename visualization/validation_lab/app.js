@@ -1334,10 +1334,12 @@ function summarizePitchTimings(timings) {
   const ready = (timings || []).map(t => t.pitchTimings).filter(pt => pt && Number.isFinite(pt.depth_png_decode_ms));
   if (!ready.length) return '';
   const decodeMs = ready[0].depth_png_decode_ms;
-  const pieceTimes = ready.map(pt => pt.pitch_piece_ms).filter(Number.isFinite);
+  if (ready.length === 1) {
+    const pt = ready[0];
+    return `PNG解码 ${decodeMs.toFixed(1)}ms · Pitch矫正 ${pt.pitch_piece_ms.toFixed(1)}ms（累计 ${pt.pitch_board_elapsed_ms.toFixed(1)}ms）`;
+  }
   const boardMax = Math.max(...ready.map(pt => pt.pitch_board_elapsed_ms).filter(Number.isFinite), 0);
-  const avgPiece = pieceTimes.length ? pieceTimes.reduce((a, b) => a + b, 0) / pieceTimes.length : 0;
-  return `PNG解码 ${decodeMs.toFixed(1)}ms · Pitch矫正 ${boardMax.toFixed(1)}ms（均 ${avgPiece.toFixed(1)}ms/片）`;
+  return `PNG解码 ${decodeMs.toFixed(1)}ms · Pitch矫正 ${boardMax.toFixed(1)}ms`;
 }
 
 function updateWorkflow() {
