@@ -44,6 +44,8 @@ def run(payload):
                         arrays["reg_gray"], arrays["reg_mask"], local_depth,
                         payload["registration_config"], payload["affine_config"], payload["correction"],
                         source_precomputed=bool(payload.get("source_precomputed", False)),
+                        source_bitpacked=bool(payload.get("source_bitpacked", False)),
+                        source_bit_shape=payload.get("source_bit_shape"),
                         image_2d_shape=payload.get("image_2d_shape"),
                     )
             else:

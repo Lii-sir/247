@@ -256,6 +256,8 @@ def refine_affine_registration(
     *,
     context: Dict[str, Any] | None = None,
     source_precomputed: bool = False,
+    source_bitpacked: bool = False,
+    source_bit_shape: tuple[int, int] | None = None,
 ) -> Dict[str, Any]:
     """Dynamically fit one six parameter affine transform for one piece.
 
@@ -296,7 +298,7 @@ def refine_affine_registration(
         result["affine_error"] = "dynamic_affine.morphology_kernel_size must be positive"
         return result
 
-    if source_precomputed:
+    if source_precomputed or source_bitpacked:
         source_mask = image_2d_gray
     else:
         small = cv2.resize(
@@ -394,7 +396,8 @@ def refine_affine_registration(
     if type(cache_enabled) is not bool:
         raise ValueError("dynamic_affine.cache_enabled must be boolean")
     score = _AffineScore(source_mask, target_mask, rois, penalty_weight, shear_limit,
-                         score_mode=score_mode, cache_enabled=cache_enabled)
+                         score_mode=score_mode, cache_enabled=cache_enabled,
+                         source_bitpacked=source_bitpacked, source_bit_shape=source_bit_shape)
 
     before, _ = score(p0, details=True)
     calibration = values.get("calibration", {})
@@ -551,6 +554,8 @@ def register_arrays(
     *,
     operations=None,
     source_precomputed: bool = False,
+    source_bitpacked: bool = False,
+    source_bit_shape=None,
     image_2d_shape=None,
 ):
     """Run coarse registration and affine refinement on one depth piece."""
@@ -567,7 +572,13 @@ def register_arrays(
     coarse = timed_call("coarse_registration_ms", coarse_registration, mask_2d, mask, registration_config)
     context_shape = tuple(image_2d_shape) if image_2d_shape is not None else gray.shape
     context = affine_coordinate_context(context_shape, depth_piece.shape, correction)
-    extra = {"source_precomputed": True} if source_precomputed and refine is refine_affine_registration else {}
+    extra = {}
+    if refine is refine_affine_registration:
+        if source_precomputed:
+            extra["source_precomputed"] = True
+        if source_bitpacked:
+            extra["source_bitpacked"] = True
+            extra["source_bit_shape"] = tuple(source_bit_shape) if source_bit_shape is not None else None
     return timed_call("affine_registration_ms", refine, gray, depth_piece, coarse, affine_config,
                       context=context, **extra)
 
@@ -753,8 +764,13 @@ _PROCESS_NATIVE_VALIDATED: bool | None = None
 class _AffineScore:
     """One image/one scoring resolution. Exact keys; no cross-image cache."""
     def __init__(self, source, target, rois, penalty_weight, shear_limit,
-                 *, score_mode="full", cache_enabled=False):
+                 *, score_mode="full", cache_enabled=False,
+                 source_bitpacked=False, source_bit_shape=None):
         self.source, self.target, self.rois = source, target, rois
+        self._source_bitpacked = bool(source_bitpacked)
+        self._source_bit_shape = tuple(source_bit_shape) if source_bit_shape is not None else None
+        self.source_shape = self._source_bit_shape if self._source_bitpacked else source.shape
+        self._unpacked_source = None
         self.scale = 1.0
         self.penalty_weight, self.shear_limit = penalty_weight, shear_limit
         self.score_mode, self.cache_enabled = score_mode, cache_enabled
@@ -762,11 +778,13 @@ class _AffineScore:
         self.targets = [target[y0:y1,x0:x1] for x0,y0,x1,y1 in rois]
         # A scorer belongs to one piece and Powell calls it serially.
         # Keep these private so different pieces never share mutable buffers.
-        self._warp_buffer = np.empty(target.shape, dtype=source.dtype) if score_mode == "full" else None
-        self._difference_buffers = [np.empty(item.shape, dtype=np.bool_) for item in self.targets]
+        self._warp_buffer = None
+        self._difference_buffers = None
         self._matrix_buffer = np.zeros((2, 3), dtype=np.float64)
         self._native_score = (
-            make_scorer(source, target, rois)
+            make_scorer(source, target, rois,
+                        source_bitpacked=self._source_bitpacked,
+                        source_bit_shape=self._source_bit_shape)
             if score_mode == "full" and _PROCESS_NATIVE_VALIDATED is not False
             else None
         )
@@ -813,10 +831,21 @@ class _AffineScore:
             self.native_calls += 1
             return native_zones
 
-        if self.score_mode == "roi":
-            patches = _warp_affine_rois(self.source, matrix, self.rois, self.grids, self.target.shape[1])
+        if self._source_bitpacked:
+            if self._unpacked_source is None:
+                sh, sw = self._source_bit_shape
+                self._unpacked_source = np.unpackbits(self.source, axis=1, bitorder="little")[:sh, :sw]
+            src_u8 = self._unpacked_source
         else:
-            warped = cv2.warpAffine(self.source, matrix, (self.target.shape[1],self.target.shape[0]),
+            src_u8 = self.source
+        if self._difference_buffers is None:
+            self._difference_buffers = [np.empty(item.shape, dtype=np.bool_) for item in self.targets]
+        if self.score_mode == "roi":
+            patches = _warp_affine_rois(src_u8, matrix, self.rois, self.grids, self.target.shape[1])
+        else:
+            if self._warp_buffer is None:
+                self._warp_buffer = np.empty(self.target.shape, dtype=src_u8.dtype)
+            warped = cv2.warpAffine(src_u8, matrix, (self.target.shape[1],self.target.shape[0]),
                 dst=self._warp_buffer, flags=cv2.INTER_NEAREST,borderMode=cv2.BORDER_CONSTANT,borderValue=0)
             patches = (warped[y0:y1,x0:x1] for x0,y0,x1,y1 in self.rois)
         zones = tuple(float(np.count_nonzero(np.not_equal(patch, target, out=difference)) / target.size)
@@ -904,7 +933,7 @@ def _run_affine_level(score, start, lower, upper, values, name, maxiter, *, maxf
         optimized = OptimizeResult(x=best_params.copy(),fun=best_value,nit=getattr(optimized,"nit",0),
             nfev=getattr(optimized,"nfev",observed_calls),status=getattr(optimized,"status",1),
             success=getattr(optimized,"success",False),message=getattr(optimized,"message","evaluation budget exhausted"))
-    stage = dict(name=name,scale=score.scale,source_size=list(score.source.shape[::-1]),
+    stage = dict(name=name,scale=score.scale,source_size=list(score.source_shape[::-1]),
         target_size=list(score.target.shape[::-1]),nfev=int(getattr(optimized,"nfev",score.calls-calls_before)),
         iterations=int(getattr(optimized,"nit",0) or 0),optimizer_ms=(time.perf_counter()-started)*1000,
         success=bool(optimized.success) if hasattr(optimized,"success") else None,
@@ -1046,7 +1075,7 @@ def _run_affine_pattern(score, start, lower, upper, values, name, *,
     if budget is not None:
         budget["used"] += observed_calls
     exhausted = skipped or (limit is not None and observed_calls >= limit)
-    stage = dict(name=name, scale=score.scale, source_size=list(score.source.shape[::-1]),
+    stage = dict(name=name, scale=score.scale, source_size=list(score.source_shape[::-1]),
         target_size=list(score.target.shape[::-1]), nfev=int(getattr(optimized, "nfev", observed_calls)),
         iterations=int(getattr(optimized, "nit", 0) or 0), optimizer_ms=(time.perf_counter() - started) * 1000,
         success=bool(optimized.success), status=int(optimized.status),

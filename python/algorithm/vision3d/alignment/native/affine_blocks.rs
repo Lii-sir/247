@@ -115,12 +115,196 @@ pub unsafe extern "C" fn build_affine_block_counts(
     block_index == block_count
 }
 
-/// # Safety
-/// Same requirements as `build_affine_block_counts`, except `target_masks`
-/// stores a 64-bit bitmask per block (bit k = target pixel at `x + k`).
-#[no_mangle]
-pub unsafe extern "C" fn build_affine_block_masks(
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn fill_source_tiles_packed(
     source: *const u8,
+    sw: usize,
+    sh: usize,
+    tiles: *mut u64,
+    source_bits: *mut u8,
+) -> bool {
+    let cols = sw.div_ceil(TILE_X);
+    let rows = sh.div_ceil(TILE_Y);
+    let stride = cols + 1;
+    let bit_row_stride = sw.div_ceil(8);
+    for x in 0..stride {
+        tiles.add(x).write_volatile(0);
+    }
+    for y in 0..rows {
+        let row = tiles.add((y + 1) * stride);
+        let previous = tiles.add(y * stride);
+        row.write(0);
+        let top = y * TILE_Y;
+        let bottom = (top + TILE_Y).min(sh);
+        let mut accum = 0u64;
+        for x in 0..cols {
+            let left = x * TILE_X;
+            let right = (left + TILE_X).min(sw);
+            let mut ones = 0usize;
+            if right - left == 8 {
+                for sy in top..bottom {
+                    let ptr = source.add(sy * sw + left);
+                    let chunk = ptr.cast::<u64>().read_unaligned();
+                    if (chunk & 0xFEFE_FEFE_FEFE_FEFE) != 0 {
+                        return false;
+                    }
+                    let v = _mm_loadl_epi64(ptr.cast());
+                    let byte = _mm_movemask_epi8(_mm_slli_epi16(v, 7)) as u8;
+                    source_bits.add(sy * bit_row_stride + x).write(byte);
+                    ones += byte.count_ones() as usize;
+                }
+            } else {
+                for sy in top..bottom {
+                    let mut byte = 0u8;
+                    for bit in 0..(right - left) {
+                        let value = *source.add(sy * sw + left + bit);
+                        if value > 1 {
+                            return false;
+                        }
+                        byte |= value << (bit as u32);
+                    }
+                    source_bits.add(sy * bit_row_stride + x).write(byte);
+                    ones += byte.count_ones() as usize;
+                }
+            }
+            let count = (right - left) * (bottom - top);
+            accum += (ones > 0) as u64 + (((ones == count) as u64) << 32);
+            row.add(x + 1).write(accum + *previous.add(x + 1));
+        }
+    }
+    source_bits.add(sh * bit_row_stride).cast::<u32>().write_unaligned(0);
+    true
+}
+
+/// Pack a contiguous `{0, 1}` `u8` mask `(sh, sw)` into LSB-first 1-bit rows
+/// of stride `ceil(sw / 8)` plus 4 trailing zero bytes.
+///
+/// # Safety
+/// `source` must hold `sw * sh` readable bytes and `source_bits` must hold
+/// `sh * ceil(sw / 8) + 4` writable bytes.
+#[no_mangle]
+#[target_feature(enable = "avx2")]
+pub unsafe extern "C" fn pack_source_mask_bits(
+    source: *const u8,
+    sw: usize,
+    sh: usize,
+    source_bits: *mut u8,
+) -> bool {
+    let bit_row_stride = sw.div_ceil(8);
+    let full_bytes = sw / 8;
+    let rem = sw & 7;
+    for sy in 0..sh {
+        let src_row = source.add(sy * sw);
+        let dst_row = source_bits.add(sy * bit_row_stride);
+        let mut bx = 0usize;
+        while bx + 4 <= full_bytes {
+            let ptr = src_row.add(bx * 8);
+            let v = _mm256_loadu_si256(ptr.cast());
+            let bad = _mm256_and_si256(v, _mm256_set1_epi8(-2));
+            if _mm256_testz_si256(bad, bad) == 0 {
+                return false;
+            }
+            let bits = _mm256_movemask_epi8(_mm256_slli_epi16(v, 7)) as u32;
+            dst_row.add(bx).cast::<u32>().write_unaligned(bits);
+            bx += 4;
+        }
+        while bx < full_bytes {
+            let ptr = src_row.add(bx * 8);
+            let chunk = ptr.cast::<u64>().read_unaligned();
+            if (chunk & 0xFEFE_FEFE_FEFE_FEFE) != 0 {
+                return false;
+            }
+            let v = _mm_loadl_epi64(ptr.cast());
+            let byte = _mm_movemask_epi8(_mm_slli_epi16(v, 7)) as u8;
+            dst_row.add(bx).write(byte);
+            bx += 1;
+        }
+        if rem > 0 {
+            let mut byte = 0u8;
+            let base = full_bytes * 8;
+            for bit in 0..rem {
+                let value = *src_row.add(base + bit);
+                if value > 1 {
+                    return false;
+                }
+                byte |= value << (bit as u32);
+            }
+            dst_row.add(full_bytes).write(byte);
+        }
+    }
+    source_bits.add(sh * bit_row_stride).cast::<u32>().write_unaligned(0);
+    true
+}
+
+#[inline]
+unsafe fn fill_source_tiles_from_bits(
+    source_bits: *const u8,
+    sw: usize,
+    sh: usize,
+    tiles: *mut u64,
+) {
+    let cols = sw.div_ceil(TILE_X);
+    let rows = sh.div_ceil(TILE_Y);
+    let stride = cols + 1;
+    let bit_row_stride = sw.div_ceil(8);
+    let rem = sw & 7;
+    let last_full_mask: u8 = if rem == 0 { 0xFF } else { (1u8 << rem) - 1 };
+    for x in 0..stride {
+        tiles.add(x).write_volatile(0);
+    }
+    for y in 0..rows {
+        let row = tiles.add((y + 1) * stride);
+        let previous = tiles.add(y * stride);
+        row.write(0);
+        let top = y * TILE_Y;
+        let bottom = (top + TILE_Y).min(sh);
+        let mut accum = 0u64;
+        if bottom - top == 4 {
+            let r0 = source_bits.add(top * bit_row_stride);
+            let r1 = r0.add(bit_row_stride);
+            let r2 = r1.add(bit_row_stride);
+            let r3 = r2.add(bit_row_stride);
+            for x in 0..cols {
+                let b0 = *r0.add(x);
+                let b1 = *r1.add(x);
+                let b2 = *r2.add(x);
+                let b3 = *r3.add(x);
+                let full_mask = if x + 1 < cols { 0xFF } else { last_full_mask };
+                let any_one = ((b0 | b1 | b2 | b3) & full_mask) != 0;
+                let all_one = ((b0 & b1 & b2 & b3) & full_mask) == full_mask;
+                accum += (any_one as u64) + ((all_one as u64) << 32);
+                row.add(x + 1).write(accum + *previous.add(x + 1));
+            }
+        } else {
+            for x in 0..cols {
+                let full_mask = if x + 1 < cols { 0xFF } else { last_full_mask };
+                let mut or_acc = 0u8;
+                let mut and_acc = full_mask;
+                for sy in top..bottom {
+                    let b = *source_bits.add(sy * bit_row_stride + x) & full_mask;
+                    or_acc |= b;
+                    and_acc &= b;
+                }
+                let any_one = or_acc != 0;
+                let all_one = and_acc == full_mask;
+                accum += (any_one as u64) + ((all_one as u64) << 32);
+                row.add(x + 1).write(accum + *previous.add(x + 1));
+            }
+        }
+    }
+}
+
+/// Build `tiles` and `target_masks` directly from an already 1-bit-packed
+/// `source_bits` buffer (`sh * ceil(sw / 8) + 4` bytes).
+///
+/// # Safety
+/// Same buffer requirements as `build_affine_block_masks_packed`, with
+/// `source_bits` already packed in LSB-first row order.
+#[no_mangle]
+#[target_feature(enable = "avx2")]
+pub unsafe extern "C" fn build_affine_block_masks_from_bits(
+    source_bits: *const u8,
     sw: usize,
     sh: usize,
     target: *const u8,
@@ -131,9 +315,20 @@ pub unsafe extern "C" fn build_affine_block_masks(
     target_masks: *mut u64,
     block_count: usize,
 ) -> bool {
-    if !fill_source_tiles(source, sw, sh, tiles) {
-        return false;
-    }
+    fill_source_tiles_from_bits(source_bits, sw, sh, tiles);
+    build_target_block_masks(target, tw, rois, count, target_masks, block_count)
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn build_target_block_masks(
+    target: *const u8,
+    tw: usize,
+    rois: *const i32,
+    count: usize,
+    target_masks: *mut u64,
+    block_count: usize,
+) -> bool {
     let mut block_index = 0;
     let vector_end = tw as i32 / 16 * 16;
     for index in 0..count {
@@ -176,6 +371,53 @@ pub unsafe extern "C" fn build_affine_block_masks(
         }
     }
     block_index == block_count
+}
+
+/// # Safety
+/// Same as `build_affine_block_masks`, plus `source_bits` must hold at least
+/// `sh * ceil(sw / 8) + 4` writable bytes.
+#[no_mangle]
+#[target_feature(enable = "avx2")]
+pub unsafe extern "C" fn build_affine_block_masks_packed(
+    source: *const u8,
+    sw: usize,
+    sh: usize,
+    target: *const u8,
+    tw: usize,
+    rois: *const i32,
+    count: usize,
+    tiles: *mut u64,
+    target_masks: *mut u64,
+    block_count: usize,
+    source_bits: *mut u8,
+) -> bool {
+    if !fill_source_tiles_packed(source, sw, sh, tiles, source_bits) {
+        return false;
+    }
+    build_target_block_masks(target, tw, rois, count, target_masks, block_count)
+}
+
+/// # Safety
+/// Same requirements as `build_affine_block_counts`, except `target_masks`
+/// stores a 64-bit bitmask per block (bit k = target pixel at `x + k`).
+#[no_mangle]
+#[target_feature(enable = "avx2")]
+pub unsafe extern "C" fn build_affine_block_masks(
+    source: *const u8,
+    sw: usize,
+    sh: usize,
+    target: *const u8,
+    tw: usize,
+    rois: *const i32,
+    count: usize,
+    tiles: *mut u64,
+    target_masks: *mut u64,
+    block_count: usize,
+) -> bool {
+    if !fill_source_tiles(source, sw, sh, tiles) {
+        return false;
+    }
+    build_target_block_masks(target, tw, rois, count, target_masks, block_count)
 }
 
 #[inline]
@@ -241,6 +483,52 @@ unsafe fn mismatch8_bits(
     );
     let src_bits = (_mm256_movemask_ps(_mm256_castsi256_ps(eq_one)) as u32) & 0xFF;
     (src_bits ^ target_bits).count_ones()
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn mismatch8_packed(
+    source_bits: *const u8,
+    target_bits: u32,
+    sx: __m256i,
+    sy: __m256i,
+    width: __m256i,
+    height: __m256i,
+    bit_stride_vec: __m256i,
+) -> u32 {
+    let low = _mm256_set1_epi32(-1);
+    let valid_x = _mm256_and_si256(_mm256_cmpgt_epi32(sx, low), _mm256_cmpgt_epi32(width, sx));
+    let valid_y = _mm256_and_si256(_mm256_cmpgt_epi32(sy, low), _mm256_cmpgt_epi32(height, sy));
+    let valid = _mm256_and_si256(valid_x, valid_y);
+    let bit_idx = _mm256_add_epi32(_mm256_mullo_epi32(sy, bit_stride_vec), sx);
+    let byte_idx = _mm256_srli_epi32(bit_idx, 3);
+    let bit_pos = _mm256_and_si256(bit_idx, _mm256_set1_epi32(7));
+    let samples =
+        _mm256_mask_i32gather_epi32::<1>(_mm256_setzero_si256(), source_bits.cast(), byte_idx, valid);
+    let shifted = _mm256_srlv_epi32(samples, bit_pos);
+    let eq_one = _mm256_slli_epi32(shifted, 31);
+    let src_bits = (_mm256_movemask_ps(_mm256_castsi256_ps(eq_one)) as u32) & 0xFF;
+    (src_bits ^ target_bits).count_ones()
+}
+
+#[inline]
+unsafe fn pixel_loss_packed(
+    source_bits: *const u8,
+    sw: i32,
+    sh: i32,
+    bit_row_stride: usize,
+    sx: i32,
+    sy: i32,
+    target: u8,
+) -> u32 {
+    let value = if (sx as u32) < (sw as u32) && (sy as u32) < (sh as u32) {
+        ((*source_bits.add((sy as usize) * bit_row_stride + ((sx as usize) >> 3)))
+            >> ((sx as u32) & 7))
+            & 1
+    } else {
+        0
+    };
+    (value != target) as u32
 }
 
 /// # Safety
@@ -338,10 +626,12 @@ pub unsafe extern "C" fn score_affine_block_counts(
 
 #[inline]
 #[target_feature(enable = "avx2,fma")]
-unsafe fn score_single_row_block(
+unsafe fn score_single_row_block<const PACKED: bool>(
     source: *const u8,
     sw: i32,
     sh: i32,
+    bit_row_stride: usize,
+    bit_stride_vec: __m256i,
     tiles: *const u64,
     stride: usize,
     mask64: u64,
@@ -410,49 +700,96 @@ unsafe fn score_single_row_block(
             && (cur_sx0 as u32) < (sw as u32)
             && (sub_sx1 as u32) < (sw as u32)
         {
-            let src_row = source.add((cur_sy0 * sw) as usize);
-            while cx + 8 <= sub_end {
-                let sx = round_coordinates(_mm256_fmadd_ps(cols, vx, vbx));
-                let samples = _mm256_i32gather_epi32::<1>(src_row.cast(), sx);
-                let eq_one = _mm256_cmpeq_epi32(_mm256_and_si256(samples, mask255), one32);
-                let src_bits = (_mm256_movemask_ps(_mm256_castsi256_ps(eq_one)) as u32) & 0xFF;
-                let t8 = (sub_mask >> ((cx - sub_x) as u32)) & 0xFF;
-                total += (src_bits ^ t8).count_ones();
-                cols = _mm256_add_ps(cols, step);
-                cx += 8;
-            }
-            while cx < sub_end {
-                let sx = coordinate(cx, ax, bx);
-                let sv = *src_row.add(sx as usize) as u32;
-                let tv = (sub_mask >> ((cx - sub_x) as u32)) & 1;
-                total += sv ^ tv;
-                cx += 1;
+            if PACKED {
+                let bit_row = source.add((cur_sy0 as usize) * bit_row_stride);
+                let min_sx = cur_sx0.min(sub_sx1);
+                let max_sx = cur_sx0.max(sub_sx1);
+                let base_byte = (min_sx as usize) >> 3;
+                if (max_sx as usize) - (base_byte << 3) < 32 {
+                    let word = bit_row.add(base_byte).cast::<u32>().read_unaligned();
+                    let word_vec = _mm256_set1_epi32(word as i32);
+                    let base_bit = _mm256_set1_epi32((base_byte << 3) as i32);
+                    while cx + 8 <= sub_end {
+                        let sx = round_coordinates(_mm256_fmadd_ps(cols, vx, vbx));
+                        let rel = _mm256_sub_epi32(sx, base_bit);
+                        let bits = _mm256_slli_epi32(_mm256_srlv_epi32(word_vec, rel), 31);
+                        let src_bits = (_mm256_movemask_ps(_mm256_castsi256_ps(bits)) as u32) & 0xFF;
+                        let t8 = (sub_mask >> ((cx - sub_x) as u32)) & 0xFF;
+                        total += (src_bits ^ t8).count_ones();
+                        cols = _mm256_add_ps(cols, step);
+                        cx += 8;
+                    }
+                    while cx < sub_end {
+                        let sx = coordinate(cx, ax, bx);
+                        let sv = (word >> ((sx as usize) - (base_byte << 3))) & 1;
+                        let tv = (sub_mask >> ((cx - sub_x) as u32)) & 1;
+                        total += sv ^ tv;
+                        cx += 1;
+                    }
+                } else {
+                    let seven = _mm256_set1_epi32(7);
+                    while cx + 8 <= sub_end {
+                        let sx = round_coordinates(_mm256_fmadd_ps(cols, vx, vbx));
+                        let byte_idx = _mm256_srli_epi32(sx, 3);
+                        let bit_pos = _mm256_and_si256(sx, seven);
+                        let samples = _mm256_i32gather_epi32::<1>(bit_row.cast(), byte_idx);
+                        let bits = _mm256_slli_epi32(_mm256_srlv_epi32(samples, bit_pos), 31);
+                        let src_bits = (_mm256_movemask_ps(_mm256_castsi256_ps(bits)) as u32) & 0xFF;
+                        let t8 = (sub_mask >> ((cx - sub_x) as u32)) & 0xFF;
+                        total += (src_bits ^ t8).count_ones();
+                        cols = _mm256_add_ps(cols, step);
+                        cx += 8;
+                    }
+                    while cx < sub_end {
+                        let sx = coordinate(cx, ax, bx) as usize;
+                        let sv = ((*bit_row.add(sx >> 3) >> (sx & 7)) & 1) as u32;
+                        let tv = (sub_mask >> ((cx - sub_x) as u32)) & 1;
+                        total += sv ^ tv;
+                        cx += 1;
+                    }
+                }
+            } else {
+                let src_row = source.add((cur_sy0 * sw) as usize);
+                while cx + 8 <= sub_end {
+                    let sx = round_coordinates(_mm256_fmadd_ps(cols, vx, vbx));
+                    let samples = _mm256_i32gather_epi32::<1>(src_row.cast(), sx);
+                    let eq_one = _mm256_cmpeq_epi32(_mm256_and_si256(samples, mask255), one32);
+                    let src_bits = (_mm256_movemask_ps(_mm256_castsi256_ps(eq_one)) as u32) & 0xFF;
+                    let t8 = (sub_mask >> ((cx - sub_x) as u32)) & 0xFF;
+                    total += (src_bits ^ t8).count_ones();
+                    cols = _mm256_add_ps(cols, step);
+                    cx += 8;
+                }
+                while cx < sub_end {
+                    let sx = coordinate(cx, ax, bx);
+                    let sv = *src_row.add(sx as usize) as u32;
+                    let tv = (sub_mask >> ((cx - sub_x) as u32)) & 1;
+                    total += sv ^ tv;
+                    cx += 1;
+                }
             }
         } else {
             while cx + 8 <= sub_end {
                 let sx = round_coordinates(_mm256_fmadd_ps(cols, vx, vbx));
                 let sy = round_coordinates(_mm256_fmadd_ps(cols, vy, vby));
-                total += mismatch8_bits(
-                    source,
-                    (sub_mask >> ((cx - sub_x) as u32)) & 0xFF,
-                    sx,
-                    sy,
-                    width,
-                    height,
-                );
+                let t8 = (sub_mask >> ((cx - sub_x) as u32)) & 0xFF;
+                total += if PACKED {
+                    mismatch8_packed(source, t8, sx, sy, width, height, bit_stride_vec)
+                } else {
+                    mismatch8_bits(source, t8, sx, sy, width, height)
+                };
                 cols = _mm256_add_ps(cols, step);
                 cx += 8;
             }
             while cx < sub_end {
                 let tv = ((sub_mask >> ((cx - sub_x) as u32)) & 1) as u8;
-                total += pixel_loss(
-                    source,
-                    sw,
-                    sh,
-                    coordinate(cx, ax, bx),
-                    coordinate(cx, ay, by),
-                    tv,
-                );
+                let sx = coordinate(cx, ax, bx);
+                let sy = coordinate(cx, ay, by);
+                total += if PACKED {
+                    pixel_loss_packed(source, sw, sh, bit_row_stride, sx, sy, tv)
+                } else {
+                    pixel_loss(source, sw, sh, sx, sy, tv)
+                };
                 cx += 1;
             }
         }
@@ -465,11 +802,9 @@ unsafe fn score_single_row_block(
     total
 }
 
-/// # Safety
-/// Hierarchical (64x8 2D band) -> 64 -> 16 -> 8 exact scorer using prepacked 64-bit target masks.
-#[no_mangle]
+#[inline]
 #[target_feature(enable = "avx2,fma")]
-pub unsafe extern "C" fn score_affine_block_masks(
+unsafe fn score_affine_block_masks_impl<const PACKED: bool>(
     source: *const u8,
     sw: i32,
     sh: i32,
@@ -485,6 +820,8 @@ pub unsafe extern "C" fn score_affine_block_masks(
     const BAND_ROWS: i32 = 8;
     let [a, b, c, d, e, f] = inverse.cast::<[f32; 6]>().read();
     let stride = (sw as usize).div_ceil(TILE_X) + 1;
+    let bit_row_stride = (sw as usize).div_ceil(8);
+    let bit_stride_vec = _mm256_set1_epi32((bit_row_stride * 8) as i32);
     let ax = _mm_set_ss(a);
     let ay = _mm_set_ss(d);
     let vx = _mm256_set1_ps(a);
@@ -556,10 +893,10 @@ pub unsafe extern "C" fn score_affine_block_masks(
                                 let r_vbx = _mm256_set1_ps((ry as f32) * b + c);
                                 let r_vby = _mm256_set1_ps((ry as f32) * e + f);
                                 let mask64 = *target_masks.add(band_base + r * blocks_per_row + b_idx);
-                                total += score_single_row_block(
-                                    source, sw, sh, tiles, stride, mask64, bx0, bx1, ax, ay, r_bx,
-                                    r_by, vx, vy, r_vbx, r_vby, width, height, mask255, one32,
-                                    lanes, step,
+                                total += score_single_row_block::<PACKED>(
+                                    source, sw, sh, bit_row_stride, bit_stride_vec, tiles, stride,
+                                    mask64, bx0, bx1, ax, ay, r_bx, r_by, vx, vy, r_vbx, r_vby,
+                                    width, height, mask255, one32, lanes, step,
                                 );
                             }
                         }
@@ -573,9 +910,10 @@ pub unsafe extern "C" fn score_affine_block_masks(
                         let bx0 = left + (b_idx as i32) * BLOCK_WIDTH;
                         let bx1 = (bx0 + BLOCK_WIDTH).min(vector_right);
                         let mask64 = *target_masks.add(band_base + b_idx);
-                        total += score_single_row_block(
-                            source, sw, sh, tiles, stride, mask64, bx0, bx1, ax, ay, r_bx, r_by, vx,
-                            vy, r_vbx, r_vby, width, height, mask255, one32, lanes, step,
+                        total += score_single_row_block::<PACKED>(
+                            source, sw, sh, bit_row_stride, bit_stride_vec, tiles, stride,
+                            mask64, bx0, bx1, ax, ay, r_bx, r_by, vx, vy, r_vbx, r_vby,
+                            width, height, mask255, one32, lanes, step,
                         );
                     }
                 }
@@ -593,13 +931,63 @@ pub unsafe extern "C" fn score_affine_block_masks(
                 while x < right {
                     let sx = round_coordinate(_mm_set_ss(((x as f32) * a + row_x) + c));
                     let sy = round_coordinate(_mm_set_ss(((x as f32) * d + row_y) + f));
-                    total += pixel_loss(source, sw, sh, sx, sy, *row.add(x as usize));
+                    let tv = *row.add(x as usize);
+                    total += if PACKED {
+                        pixel_loss_packed(source, sw, sh, bit_row_stride, sx, sy, tv)
+                    } else {
+                        pixel_loss(source, sw, sh, sx, sy, tv)
+                    };
                     x += 1;
                 }
             }
         }
         output.add(index).write(total);
     }
+}
+
+/// # Safety
+/// Hierarchical (64x8 2D band) -> 64 -> 16 -> 8 exact scorer using prepacked 64-bit target masks.
+#[no_mangle]
+#[target_feature(enable = "avx2,fma")]
+pub unsafe extern "C" fn score_affine_block_masks(
+    source: *const u8,
+    sw: i32,
+    sh: i32,
+    target: *const u8,
+    tw: i32,
+    tiles: *const u64,
+    target_masks: *const u64,
+    inverse: *const f32,
+    rois: *const i32,
+    count: usize,
+    output: *mut u32,
+) {
+    score_affine_block_masks_impl::<false>(
+        source, sw, sh, target, tw, tiles, target_masks, inverse, rois, count, output,
+    );
+}
+
+/// # Safety
+/// Same as `score_affine_block_masks`, but `source_bits` is 1-bit-per-pixel packed
+/// from `build_affine_block_masks_packed` (`sh * ceil(sw / 8) + 4` bytes).
+#[no_mangle]
+#[target_feature(enable = "avx2,fma")]
+pub unsafe extern "C" fn score_affine_block_masks_packed(
+    source_bits: *const u8,
+    sw: i32,
+    sh: i32,
+    target: *const u8,
+    tw: i32,
+    tiles: *const u64,
+    target_masks: *const u64,
+    inverse: *const f32,
+    rois: *const i32,
+    count: usize,
+    output: *mut u32,
+) {
+    score_affine_block_masks_impl::<true>(
+        source_bits, sw, sh, target, tw, tiles, target_masks, inverse, rois, count, output,
+    );
 }
 
 
@@ -615,7 +1003,7 @@ pub unsafe extern "C" fn score_affine_block_masks(
 /// a permutation of `0..count` and `roi_block_bases[i]` must match the layout
 /// built by `build_affine_block_masks`.
 #[target_feature(enable = "avx2,fma")]
-pub(crate) unsafe fn score_affine_block_masks_bounded(
+pub(crate) unsafe fn score_affine_block_masks_bounded<const PACKED: bool>(
     source: *const u8,
     sw: i32,
     sh: i32,
@@ -638,6 +1026,8 @@ pub(crate) unsafe fn score_affine_block_masks_bounded(
     }
     let [a, b, c, d, e, f] = inverse.cast::<[f32; 6]>().read();
     let stride = (sw as usize).div_ceil(TILE_X) + 1;
+    let bit_row_stride = (sw as usize).div_ceil(8);
+    let bit_stride_vec = _mm256_set1_epi32((bit_row_stride * 8) as i32);
     let ax = _mm_set_ss(a);
     let ay = _mm_set_ss(d);
     let vx = _mm256_set1_ps(a);
@@ -723,10 +1113,10 @@ pub(crate) unsafe fn score_affine_block_masks_bounded(
                                 let r_vbx = _mm256_set1_ps((ry as f32) * b + c);
                                 let r_vby = _mm256_set1_ps((ry as f32) * e + f);
                                 let mask64 = *target_masks.add(band_base + r * blocks_per_row + b_idx);
-                                total += score_single_row_block(
-                                    source, sw, sh, tiles, stride, mask64, bx0, bx1, ax, ay, r_bx,
-                                    r_by, vx, vy, r_vbx, r_vby, width, height, mask255, one32,
-                                    lanes, step,
+                                total += score_single_row_block::<PACKED>(
+                                    source, sw, sh, bit_row_stride, bit_stride_vec, tiles, stride,
+                                    mask64, bx0, bx1, ax, ay, r_bx, r_by, vx, vy, r_vbx, r_vby,
+                                    width, height, mask255, one32, lanes, step,
                                 );
                             }
                         }
@@ -740,9 +1130,10 @@ pub(crate) unsafe fn score_affine_block_masks_bounded(
                         let bx0 = left + (b_idx as i32) * BLOCK_WIDTH;
                         let bx1 = (bx0 + BLOCK_WIDTH).min(vector_right);
                         let mask64 = *target_masks.add(band_base + b_idx);
-                        total += score_single_row_block(
-                            source, sw, sh, tiles, stride, mask64, bx0, bx1, ax, ay, r_bx, r_by, vx,
-                            vy, r_vbx, r_vby, width, height, mask255, one32, lanes, step,
+                        total += score_single_row_block::<PACKED>(
+                            source, sw, sh, bit_row_stride, bit_stride_vec, tiles, stride,
+                            mask64, bx0, bx1, ax, ay, r_bx, r_by, vx, vy, r_vbx, r_vby,
+                            width, height, mask255, one32, lanes, step,
                         );
                     }
                 }
@@ -762,7 +1153,12 @@ pub(crate) unsafe fn score_affine_block_masks_bounded(
                 while x < right {
                     let sx = round_coordinate(_mm_set_ss(((x as f32) * a + row_x) + c));
                     let sy = round_coordinate(_mm_set_ss(((x as f32) * d + row_y) + f));
-                    total += pixel_loss(source, sw, sh, sx, sy, *row.add(x as usize));
+                    let tv = *row.add(x as usize);
+                    total += if PACKED {
+                        pixel_loss_packed(source, sw, sh, bit_row_stride, sx, sy, tv)
+                    } else {
+                        pixel_loss(source, sw, sh, sx, sy, tv)
+                    };
                     x += 1;
                 }
                 if total > max_allowed {

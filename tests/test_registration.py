@@ -406,6 +406,43 @@ class AffineScoreTests(unittest.TestCase):
             self.assertEqual((mx, my), (rx, ry))
             self.assertAlmostEqual(score, float(ref_score), places=6)
 
+    def test_bitpacked_source_mask_matches_unpacked_refinement_exactly(self):
+        from algorithm.vision3d.alignment._affine_native import pack_source_bits
+
+        gray = np.zeros((480, 643), dtype=np.uint8)
+        cv2.rectangle(gray, (60, 50), (580, 420), 200, -1)
+        cv2.circle(gray, (220, 200), 48, 0, -1)
+        cv2.rectangle(gray, (360, 140), (470, 310), 0, -1)
+        true_m = np.array([[0.503, 0.002, 5.0], [-0.001, 0.497, -4.0]], dtype=np.float64)
+        target_bin = cv2.warpAffine((gray > 50).astype(np.uint8), true_m, (321, 240), flags=cv2.INTER_NEAREST)
+        depth = target_bin.astype(np.uint16) * 33000
+        coarse = {"scale": 0.5, "tx": 0.0, "ty": 0.0,
+                  "homography_2d_to_3d": [[0.5, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 1.0]]}
+        values = {
+            "optimizer": "pattern",
+            "preview_scale": 0.5,
+            "threshold_2d": 50,
+            "morphology_kernel_size": 1,
+            "rois": [[10, 10, 150, 110], [160, 40, 305, 200], [40, 120, 160, 220]],
+            "maxfev": 150,
+        }
+        src_mask = registration.prepare_affine_source_mask(gray, values)
+        packed = pack_source_bits(src_mask)
+        if packed is None:
+            self.skipTest("Rust packed affine DLL unavailable on this platform")
+        self.assertEqual(packed.shape, (src_mask.shape[0], (src_mask.shape[1] + 7) // 8))
+        unpacked_res = registration.refine_affine_registration(
+            src_mask, depth, coarse, values, source_precomputed=True,
+        )
+        packed_res = registration.refine_affine_registration(
+            packed, depth, coarse, values,
+            source_precomputed=True, source_bitpacked=True, source_bit_shape=src_mask.shape,
+        )
+        self.assertEqual(unpacked_res["affine_function_evaluations"], packed_res["affine_function_evaluations"])
+        self.assertEqual(unpacked_res["affine_stages"][0]["source_size"], packed_res["affine_stages"][0]["source_size"])
+        self.assertAlmostEqual(unpacked_res["affine_score_after"], packed_res["affine_score_after"], places=12)
+        np.testing.assert_allclose(unpacked_res["affine_matrix_2d_to_3d"], packed_res["affine_matrix_2d_to_3d"], atol=1e-12)
+
 
 if __name__ == "__main__":
     unittest.main()

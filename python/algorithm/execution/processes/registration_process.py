@@ -412,15 +412,33 @@ class RegistrationProcesses:
     def submit(self, preparation_pool, inputs, piece_id, entry, depth, piece, correction,
                registration_config, affine_config, timings, metadata, is_current, log=None):
         def make_payload():
+            from algorithm.vision3d.alignment._affine_native import pack_source_bits
             precomputed = "affine_source_mask" in entry and "gray_image" not in entry
-            source_2d = entry["affine_source_mask"] if precomputed else entry["gray_image"]
+            source_bitpacked = False
+            source_bit_shape = None
+            if precomputed:
+                raw_source = entry["affine_source_mask"]
+                packed = entry.get("_affine_source_bits")
+                if packed is None:
+                    packed = pack_source_bits(raw_source)
+                    if packed is not None:
+                        entry["_affine_source_bits"] = packed
+                if packed is not None:
+                    source_2d = packed
+                    source_bitpacked = True
+                    source_bit_shape = [int(raw_source.shape[0]), int(raw_source.shape[1])]
+                else:
+                    source_2d = raw_source
+            else:
+                source_2d = entry["gray_image"]
             arrays = inputs.prepare(piece_id, source_2d, entry["registration_mask"], depth)
             image_shape = entry.get("image_shape")
             shape_hw = [int(image_shape[1]), int(image_shape[0])] if precomputed and image_shape else None
             return dict(arrays=arrays, rows=[int(piece["y1"]), int(piece["y2"])],
                         registration_config=asdict(registration_config), affine_config=affine_config,
                         correction=correction, metadata=metadata,
-                        source_precomputed=precomputed, image_2d_shape=shape_hw)
+                        source_precomputed=precomputed, source_bitpacked=source_bitpacked,
+                        source_bit_shape=source_bit_shape, image_2d_shape=shape_hw)
         return self.submit_task(preparation_pool, inputs, make_payload, timings, metadata, is_current, log)
 
     def submit_task(self, preparation_pool, inputs, make_payload, timings, metadata, is_current,

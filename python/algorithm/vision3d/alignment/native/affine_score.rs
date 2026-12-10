@@ -435,7 +435,7 @@ fn abs_f32(v: f32) -> f32 {
 /// Returns `f64::INFINITY` if singular, out of range, or provably >= `cutoff`.
 #[inline]
 #[target_feature(enable = "avx2,fma")]
-unsafe fn eval_pattern_candidate(
+unsafe fn eval_pattern_candidate<const PACKED: bool>(
     source: *const u8,
     sw: i32,
     sh: i32,
@@ -485,7 +485,7 @@ unsafe fn eval_pattern_candidate(
         }
     }
     let mut counts = [0u32; 16];
-    let completed = affine_blocks::score_affine_block_masks_bounded(
+    let completed = affine_blocks::score_affine_block_masks_bounded::<PACKED>(
         source,
         sw,
         sh,
@@ -530,15 +530,9 @@ unsafe fn eval_pattern_candidate(
     val
 }
 
-/// Run translation-first Hooke-Jeeves pattern search directly on the native AVX2 block-mask scorer.
-///
-/// # Safety
-/// All mask/tile/ROI buffers must match `build_affine_block_masks`. `start`, `lower`, `upper`,
-/// `steps`, and `out_params` must point to 6 `f64` elements. `out_score`, `out_evals`, and
-/// `out_iters` must be valid writable pointers. `roi_count` must be in `1..=16`.
-#[no_mangle]
+#[inline]
 #[target_feature(enable = "avx2,fma")]
-pub unsafe extern "C" fn optimize_affine_pattern(
+unsafe fn optimize_affine_pattern_impl<const PACKED: bool>(
     source: *const u8,
     sw: i32,
     sh: i32,
@@ -604,7 +598,7 @@ pub unsafe extern "C" fn optimize_affine_pattern(
         initial_score
     } else if max_evals > 0 {
         evals += 1;
-        eval_pattern_candidate(
+        eval_pattern_candidate::<PACKED>(
             source, sw, sh, target, tw, tiles, target_masks, rois,
             &mut roi_order, &roi_block_bases, &areas, roi_count,
             &x, penalty_weight, inv_shear_sq, f64::INFINITY,
@@ -636,7 +630,7 @@ pub unsafe extern "C" fn optimize_affine_pattern(
             if xp != orig && evals < max_evals {
                 *x.get_unchecked_mut(idx) = xp;
                 evals += 1;
-                let vp = eval_pattern_candidate(
+                let vp = eval_pattern_candidate::<PACKED>(
                     source, sw, sh, target, tw, tiles, target_masks, rois,
                     &mut roi_order, &roi_block_bases, &areas, roi_count,
                     &x, penalty_weight, inv_shear_sq, best - tol,
@@ -652,7 +646,7 @@ pub unsafe extern "C" fn optimize_affine_pattern(
             if xm != orig && evals < max_evals {
                 *x.get_unchecked_mut(idx) = xm;
                 evals += 1;
-                let vm = eval_pattern_candidate(
+                let vm = eval_pattern_candidate::<PACKED>(
                     source, sw, sh, target, tw, tiles, target_masks, rois,
                     &mut roi_order, &roi_block_bases, &areas, roi_count,
                     &x, penalty_weight, inv_shear_sq, best - tol,
@@ -686,7 +680,7 @@ pub unsafe extern "C" fn optimize_affine_pattern(
                     break;
                 }
                 evals += 1;
-                let v_pat = eval_pattern_candidate(
+                let v_pat = eval_pattern_candidate::<PACKED>(
                     source, sw, sh, target, tw, tiles, target_masks, rois,
                     &mut roi_order, &roi_block_bases, &areas, roi_count,
                     &x_pat, penalty_weight, inv_shear_sq, best - tol,
@@ -711,6 +705,87 @@ pub unsafe extern "C" fn optimize_affine_pattern(
     out_evals.write(evals);
     out_iters.write(iters);
     true
+}
+
+/// Run translation-first Hooke-Jeeves pattern search directly on the native AVX2 block-mask scorer.
+///
+/// # Safety
+/// All mask/tile/ROI buffers must match `build_affine_block_masks`. `start`, `lower`, `upper`,
+/// `steps`, and `out_params` must point to 6 `f64` elements. `out_score`, `out_evals`, and
+/// `out_iters` must be valid writable pointers. `roi_count` must be in `1..=16`.
+#[no_mangle]
+#[target_feature(enable = "avx2,fma")]
+pub unsafe extern "C" fn optimize_affine_pattern(
+    source: *const u8,
+    sw: i32,
+    sh: i32,
+    target: *const u8,
+    tw: i32,
+    tiles: *const u64,
+    target_masks: *const u64,
+    rois: *const i32,
+    roi_count: usize,
+    start: *const f64,
+    lower: *const f64,
+    upper: *const f64,
+    steps: *const f64,
+    penalty_weight: f64,
+    shear_limit: f64,
+    min_factor: f64,
+    max_evals: u32,
+    tol: f64,
+    iter_tol: f64,
+    initial_score: f64,
+    out_params: *mut f64,
+    out_score: *mut f64,
+    out_evals: *mut u32,
+    out_iters: *mut u32,
+) -> bool {
+    optimize_affine_pattern_impl::<false>(
+        source, sw, sh, target, tw, tiles, target_masks, rois, roi_count,
+        start, lower, upper, steps, penalty_weight, shear_limit, min_factor,
+        max_evals, tol, iter_tol, initial_score, out_params, out_score, out_evals, out_iters,
+    )
+}
+
+/// Same as `optimize_affine_pattern`, but reads 1-bit-per-pixel `source_bits`
+/// built by `build_affine_block_masks_packed` (8x smaller working set for L2/L3 cache).
+///
+/// # Safety
+/// Same as `optimize_affine_pattern`, with `source_bits` from `build_affine_block_masks_packed`.
+#[no_mangle]
+#[target_feature(enable = "avx2,fma")]
+pub unsafe extern "C" fn optimize_affine_pattern_packed(
+    source_bits: *const u8,
+    sw: i32,
+    sh: i32,
+    target: *const u8,
+    tw: i32,
+    tiles: *const u64,
+    target_masks: *const u64,
+    rois: *const i32,
+    roi_count: usize,
+    start: *const f64,
+    lower: *const f64,
+    upper: *const f64,
+    steps: *const f64,
+    penalty_weight: f64,
+    shear_limit: f64,
+    min_factor: f64,
+    max_evals: u32,
+    tol: f64,
+    iter_tol: f64,
+    initial_score: f64,
+    out_params: *mut f64,
+    out_score: *mut f64,
+    out_evals: *mut u32,
+    out_iters: *mut u32,
+) -> bool {
+    optimize_affine_pattern_impl::<true>(
+        source_bits, sw, sh, target, tw, tiles, target_masks, rois, roi_count,
+        start, lower, upper, steps, penalty_weight, shear_limit, min_factor,
+        max_evals, tol, iter_tol, initial_score, out_params, out_score, out_evals, out_iters,
+    )
 }
 
 #[inline]

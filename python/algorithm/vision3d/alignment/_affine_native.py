@@ -39,19 +39,42 @@ def _load_library():
             batch.restype = None
         build_masks = getattr(library, "build_affine_block_masks", None)
         score_masks = getattr(library, "score_affine_block_masks", None)
+        build_packed = getattr(library, "build_affine_block_masks_packed", None)
+        build_from_bits = getattr(library, "build_affine_block_masks_from_bits", None)
+        pack_bits_fn = getattr(library, "pack_source_mask_bits", None)
+        score_packed = getattr(library, "score_affine_block_masks_packed", None)
+        if build_packed is not None and score_packed is not None:
+            build_packed.argtypes = (c_void_p, c_size_t, c_size_t, c_void_p, c_size_t, c_void_p,
+                                     c_size_t, c_void_p, c_void_p, c_size_t, c_void_p)
+            build_packed.restype = c_bool
+            if build_from_bits is not None:
+                build_from_bits.argtypes = (c_void_p, c_size_t, c_size_t, c_void_p, c_size_t, c_void_p,
+                                            c_size_t, c_void_p, c_void_p, c_size_t)
+                build_from_bits.restype = c_bool
+            if pack_bits_fn is not None:
+                pack_bits_fn.argtypes = (c_void_p, c_size_t, c_size_t, c_void_p)
+                pack_bits_fn.restype = c_bool
+            score_packed.argtypes = (c_void_p, c_int32, c_int32, c_void_p, c_int32, c_void_p,
+                                     c_void_p, c_void_p, c_void_p, c_size_t, c_void_p)
+            score_packed.restype = None
+            packed_blocks = (build_packed, score_packed, build_from_bits, pack_bits_fn)
+        else:
+            packed_blocks = None
         using_block_masks = build_masks is not None and score_masks is not None
         blocks = _bind_block_kernels(build_masks, score_masks) or _load_block_counts()
         pattern_opt = getattr(library, "optimize_affine_pattern", None) if using_block_masks else None
-        if pattern_opt is not None:
-            pattern_opt.argtypes = (
-                c_void_p, c_int32, c_int32, c_void_p, c_int32,
-                c_void_p, c_void_p, c_void_p, c_size_t,
-                c_void_p, c_void_p, c_void_p, c_void_p,
-                c_double, c_double, c_double, c_uint32, c_double, c_double, c_double,
-                c_void_p, c_void_p, c_void_p, c_void_p,
-            )
-            pattern_opt.restype = c_bool
-        return kernel, batch, blocks, pattern_opt
+        pattern_opt_packed = getattr(library, "optimize_affine_pattern_packed", None) if packed_blocks is not None else None
+        for opt_fn in (pattern_opt, pattern_opt_packed):
+            if opt_fn is not None:
+                opt_fn.argtypes = (
+                    c_void_p, c_int32, c_int32, c_void_p, c_int32,
+                    c_void_p, c_void_p, c_void_p, c_size_t,
+                    c_void_p, c_void_p, c_void_p, c_void_p,
+                    c_double, c_double, c_double, c_uint32, c_double, c_double, c_double,
+                    c_void_p, c_void_p, c_void_p, c_void_p,
+                )
+                opt_fn.restype = c_bool
+        return kernel, batch, blocks, pattern_opt, packed_blocks, pattern_opt_packed
     except (AttributeError, OSError):
         return None
 
@@ -321,7 +344,32 @@ def warp_mask_window(mask, crop_roi, depth_shape, registration):
     return out, (int(wx0), int(wy0))
 
 
-def make_scorer(source, target, rois):
+def pack_source_bits(source: np.ndarray) -> np.ndarray | None:
+    """Pack a contiguous {0, 1} uint8 2D mask into LSB-first 1-bit rows (8x smaller)."""
+    if (not _avx2_opencv5_supported()
+            or os.environ.get("YINXKJ_DISABLE_RUST_AFFINE_PACKED") == "1"
+            or not isinstance(source, np.ndarray)
+            or source.ndim != 2 or source.size == 0 or source.dtype != np.uint8):
+        return None
+    library = _load_library()
+    if library is None:
+        return None
+    packed_blocks = library[4]
+    if packed_blocks is None or packed_blocks[3] is None:
+        return None
+    pack_bits_fn = packed_blocks[3]
+    sh, sw = int(source.shape[0]), int(source.shape[1])
+    if max(sh, sw) >= 32767:
+        return None
+    src = np.ascontiguousarray(source)
+    row_bytes = (sw + 7) // 8
+    padded = np.empty(sh * row_bytes + 4, dtype=np.uint8)
+    if not pack_bits_fn(src.ctypes.data, sw, sh, padded.ctypes.data):
+        return None
+    return padded[:sh * row_bytes].reshape((sh, row_bytes))
+
+
+def make_scorer(source, target, rois, *, source_bitpacked: bool = False, source_bit_shape=None):
     if (not _avx2_opencv5_supported()
             or source.ndim != 2 or target.ndim != 2 or source.size == 0
             or target.size < 65536 or max(*source.shape, *target.shape) >= 32767
@@ -334,15 +382,29 @@ def make_scorer(source, target, rois):
     library = _load_library()
     if library is None:
         return None
-    kernel, batch, blocks, pattern_opt = library
+    kernel, batch, blocks, pattern_opt, packed_blocks, pattern_opt_packed = library
 
-    source_height, source_width = source.shape
-    if _has_trailing_zero_bytes(source, 3):
+    if source_bitpacked:
+        if (source_bit_shape is None or len(source_bit_shape) != 2
+                or packed_blocks is None or packed_blocks[2] is None
+                or os.environ.get("YINXKJ_DISABLE_RUST_AFFINE_BLOCKS") == "1"
+                or os.environ.get("YINXKJ_DISABLE_RUST_AFFINE_PACKED") == "1"):
+            return None
+        source_height, source_width = int(source_bit_shape[0]), int(source_bit_shape[1])
+        row_bytes = (source_width + 7) // 8
+        if (source.shape != (source_height, row_bytes)
+                or max(source_height, source_width) >= 32767):
+            return None
+    else:
+        source_height, source_width = source.shape
+
+    if _has_trailing_zero_bytes(source, 4 if source_bitpacked else 3):
         source_buffer = source
     else:
-        source_buffer = np.empty(source.size + 3, dtype=np.uint8)
-        source_buffer[:-3].reshape(source.shape)[:] = source
-        source_buffer[-3:] = 0  # AVX2 gathers four bytes at each valid source pixel.
+        pad = 4 if source_bitpacked else 3
+        source_buffer = np.empty(source.size + pad, dtype=np.uint8)
+        source_buffer[:-pad].reshape(source.shape)[:] = source
+        source_buffer[-pad:] = 0  # AVX2 gathers four bytes at each valid source pixel.
     target_buffer = np.ascontiguousarray(target)
     roi_buffer = np.ascontiguousarray(rois, dtype=np.int32)
     source_ptr, target_ptr = source_buffer.ctypes.data, target_buffer.ctypes.data
@@ -355,8 +417,9 @@ def make_scorer(source, target, rois):
     inv_ptr = c_void_p(ctypes.addressof(inv_buf)) if False else inv_buf
     buffers = source_buffer, target_buffer, roi_buffer, out_buffer, inv_buf
     score_blocks = None
+    active_source_ptr = source_ptr
+    active_pattern_opt = pattern_opt
     if blocks is not None and os.environ.get("YINXKJ_DISABLE_RUST_AFFINE_BLOCKS") != "1":
-        build_blocks, score_blocks_candidate = blocks
         tiles = np.empty(((source_height + 3) // 4 + 1, (source_width + 7) // 8 + 1), np.uint64)
         # Match the DLL's 64-pixel blocks and keep OpenCV's scalar tail out of the table.
         vector_end = target_width // 16 * 16
@@ -365,10 +428,36 @@ def make_scorer(source, target, rois):
         # uint64 fits both 64-bit block masks and legacy uint8 block counts.
         target_storage = np.empty(max(1, block_count), np.uint64)
         tiles_ptr, storage_ptr = tiles.ctypes.data, target_storage.ctypes.data
-        if build_blocks(source_ptr, source_width, source_height, target_ptr, target_width,
-                        roi_ptr, len(areas), tiles_ptr, storage_ptr, block_count):
-            score_blocks = score_blocks_candidate
+        use_packed = (
+            packed_blocks is not None
+            and os.environ.get("YINXKJ_DISABLE_RUST_AFFINE_PACKED") != "1"
+        )
+        if source_bitpacked:
+            _, score_packed, build_from_bits, _ = packed_blocks
+            if not build_from_bits(source_ptr, source_width, source_height, target_ptr, target_width,
+                                   roi_ptr, len(areas), tiles_ptr, storage_ptr, block_count):
+                return None
+            score_blocks = score_packed
+            active_source_ptr = source_ptr
+            active_pattern_opt = pattern_opt_packed
             buffers += tiles, target_storage
+        elif use_packed:
+            build_packed, score_packed, _, _ = packed_blocks
+            bit_row_stride = (source_width + 7) // 8
+            source_bits = np.empty(source_height * bit_row_stride + 4, dtype=np.uint8)
+            bits_ptr = source_bits.ctypes.data
+            if build_packed(source_ptr, source_width, source_height, target_ptr, target_width,
+                            roi_ptr, len(areas), tiles_ptr, storage_ptr, block_count, bits_ptr):
+                score_blocks = score_packed
+                active_source_ptr = bits_ptr
+                active_pattern_opt = pattern_opt_packed
+                buffers += tiles, target_storage, source_bits
+        if score_blocks is None and not source_bitpacked:
+            build_blocks, score_blocks_candidate = blocks
+            if build_blocks(source_ptr, source_width, source_height, target_ptr, target_width,
+                            roi_ptr, len(areas), tiles_ptr, storage_ptr, block_count):
+                score_blocks = score_blocks_candidate
+                buffers += tiles, target_storage
 
     def score(matrix, _buffers=buffers):
         r0, r1 = matrix[0], matrix[1]
@@ -387,7 +476,7 @@ def make_scorer(source, target, rois):
         ):
             return None
         if score_blocks is not None:
-            score_blocks(source_ptr, source_width, source_height, target_ptr, target_width, tiles_ptr,
+            score_blocks(active_source_ptr, source_width, source_height, target_ptr, target_width, tiles_ptr,
                          storage_ptr, inv_ptr, roi_ptr, len(areas), out_ptr)
             return tuple(int(count) / area for count, area in zip(out_buffer, areas))
         if batch is not None:
@@ -399,7 +488,7 @@ def make_scorer(source, target, rois):
 
     def optimize_pattern(start, lower, upper, steps, penalty_weight, shear_limit,
                          min_factor, max_evals, tol, iter_tol, initial_score, _buffers=buffers):
-        if pattern_opt is None or score_blocks is None or len(areas) > 16:
+        if active_pattern_opt is None or score_blocks is None or len(areas) > 16:
             return None
         start_arr = np.ascontiguousarray(start, dtype=np.float64)
         lower_arr = np.ascontiguousarray(lower, dtype=np.float64)
@@ -409,8 +498,8 @@ def make_scorer(source, target, rois):
         out_score = c_double(0.0)
         out_evals = c_uint32(0)
         out_iters = c_uint32(0)
-        ok = pattern_opt(
-            source_ptr, source_width, source_height, target_ptr, target_width,
+        ok = active_pattern_opt(
+            active_source_ptr, source_width, source_height, target_ptr, target_width,
             tiles_ptr, storage_ptr, roi_ptr, len(areas),
             start_arr.ctypes.data, lower_arr.ctypes.data, upper_arr.ctypes.data, steps_arr.ctypes.data,
             float(penalty_weight), float(shear_limit), float(min_factor),
