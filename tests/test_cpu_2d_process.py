@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / "python"))
 sys.path.insert(0, str(ROOT / "tests"))
 import cv2
 import numpy as np
-from algorithm.execution.processes.cpu_2d_process import Cpu2DProcesses
+from algorithm.execution.processes.cpu_2d_process import Cpu2DProcesses, InProcessCpu2D
 from algorithm.execution.workers.cpu_2d_worker import compute
 from algorithm.runtime.timing import timing_context
 from algorithm.application.board.board_pipeline import BoardPipeline
@@ -254,6 +254,7 @@ class CpuPoolPartitionTests(unittest.TestCase):
         server = AlgorithmServer.__new__(AlgorithmServer)
         for fields in (dict(cpu_process_workers=0), dict(cpu_process_affinity=None),
                        dict(cpu_process_affinity=dict(enabled=1)),
+                       dict(cpu_process_mode="invalid"),
                        dict(cpu_process_workers=3, cpu_process_affinity=dict(enabled=True, physical_cores=2))):
             with self.subTest(fields=fields), self.assertRaises(ValueError):
                 server._thread_settings(dict(common_2d=dict(parameters=dict(threading=fields))))
@@ -272,6 +273,68 @@ class CpuPoolPartitionTests(unittest.TestCase):
         self.assertIsNone(server.registration_process)
         self.assertIsNone(server.cpu_2d_process)
         self.assertFalse(server.threading_info["registration_execution"]["ready"])
+        self.assertFalse(server.threading_info["cpu_2d_execution"]["ready"])
+
+
+class InProcessCpu2DTests(unittest.TestCase):
+    def setUp(self):
+        self.service = InProcessCpu2D(workers=2)
+        self.pool = ThreadPoolExecutor(2)
+        self.addCleanup(self.pool.shutdown, wait=True)
+        self.addCleanup(self.service.close)
+
+    def test_thread_backend_matches_direct_compute_and_records_timings(self):
+        prepared, settings = fixture()
+        expected = compute(prepared["joint_entry"]["instances"], prepared["crop"].shape[:2], settings,
+                           prepared["crop_box"], None, prepared["silver_boundary"], None)
+        timings = {"silver_prepare_phase_ms": 4.0}
+        result = self.service.submit_piece(
+            self.pool, prepared, settings, None, timings,
+            dict(board_id="A", piece_id=1, request_id="thread-test"),
+            is_current=lambda: True,
+        ).result(10)
+        self.assertEqual(expected["diagnostics"], result["diagnostics"])
+        self.assertEqual(expected["public_instances"], result["public_instances"])
+        self.assertEqual("thread", result["cpu_2d_worker"]["backend"])
+        self.assertEqual(os.getpid(), result["cpu_2d_worker"]["pid"])
+        self.assertEqual(0.0, timings["cpu_2d_shared_memory_ms"])
+        self.assertEqual(0.0, timings["cpu_2d_result_transfer_ms"])
+        self.assertEqual(timings["silver_total_ms"], timings["silver_mask_checks_ms"] + 4.0)
+        self.assertGreaterEqual(timings["cpu_2d_phase_ms"], 0.0)
+
+    def test_thread_backend_rejects_missing_boundary_and_released_board(self):
+        prepared, settings = fixture()
+        del prepared["silver_boundary"]
+        with self.assertRaisesRegex(RuntimeError, "boundary preparation"):
+            self.service.submit_piece(
+                self.pool, prepared, settings, None, {},
+                dict(board_id="A", piece_id=1, request_id="t1"), is_current=lambda: True,
+            ).result(10)
+        prepared, settings = fixture()
+        with self.assertRaisesRegex(RuntimeError, "released"):
+            self.service.submit_piece(
+                self.pool, prepared, settings, None, {},
+                dict(board_id="A", piece_id=1, request_id="t2"), is_current=lambda: False,
+            ).result(10)
+
+    def test_server_thread_mode_skips_spawning_cpu_2d_processes(self):
+        server = AlgorithmServer()
+        self.addCleanup(server.close)
+        server.board = FakeDetector()
+        joint = Mock()
+        joint.info = dict(backend="process", workers=[dict(pid="joint", cpu_ids=[0, 1])])
+        settings = server._thread_settings(dict(
+            common_2d=dict(parameters=dict(threading=dict(cpu_process_mode="thread"))),
+            common_3d=dict(parameters=dict(threading=dict(unified_3d_pool=True, joint_workers=2))),
+        ))
+        with patch("algorithm.execution.processes.cpu_2d_process.Cpu2DProcesses",
+                   side_effect=AssertionError("Cpu2DProcesses must not spawn in thread mode")), \
+                patch("algorithm.execution.processes.joint_process.JointMeasurementProcesses", return_value=joint):
+            server._configure_cpu_processes(settings)
+        self.assertIsInstance(server.board.cpu_2d_process, InProcessCpu2D)
+        self.assertTrue(server.threading_info["cpu_2d_execution"]["ready"])
+        self.assertEqual("thread", server.threading_info["cpu_2d_execution"]["backend"])
+        server._stop_cpu_processes()
         self.assertFalse(server.threading_info["cpu_2d_execution"]["ready"])
 
 

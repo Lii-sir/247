@@ -65,6 +65,7 @@
         "end2end": false
       },
       "threading": {
+        "cpu_process_mode": "thread",
         "cpu_process_workers": 2,
         "cpu_process_affinity": {
           "enabled": true,

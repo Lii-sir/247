@@ -226,6 +226,9 @@ class AlgorithmServer:
             "registration_affinity.physical_cores", affinity.get("physical_cores", registration)))
         if affinity["enabled"] and registration > affinity["physical_cores"]:
             raise ValueError("registration_workers cannot exceed registration_affinity.physical_cores")
+        cpu_process_mode = values_2d.get("cpu_process_mode", "process")
+        if cpu_process_mode not in ("process", "thread"):
+            raise ValueError("cpu_process_mode must be 'process' or 'thread'")
         cpu_2d = self._thread_count("cpu_process_workers", values_2d.get("cpu_process_workers",
                                    os.environ.get("BRIDGE_2D_CPU_PROCESSES", 2)))
         raw_cpu_affinity = values_2d.get("cpu_process_affinity", {"enabled": affinity["enabled"]})
@@ -280,6 +283,7 @@ class AlgorithmServer:
             "registration_workers": registration,
             "registration_pool_shared": registration_pool_shared,
             "registration_affinity": affinity,
+            "cpu_process_mode": cpu_process_mode,
             "cpu_process_workers": cpu_2d,
             "cpu_process_affinity": cpu_affinity,
             "joint_affinity": joint_affinity,
@@ -365,27 +369,29 @@ class AlgorithmServer:
     def _configure_cpu_processes(self, settings):
         """Initialize once per detector load, never lazily during a measured request."""
         from algorithm.execution.processes.registration_process import RegistrationProcesses
-        from algorithm.execution.processes.cpu_2d_process import Cpu2DProcesses
+        from algorithm.execution.processes.cpu_2d_process import Cpu2DProcesses, InProcessCpu2D
         from algorithm.execution.processes.joint_process import JointMeasurementProcesses
         self._stop_cpu_processes()
         self.board.registration_process = None
+        cpu_2d_mode = settings.get("cpu_process_mode", "process")
         self.threading_info["registration_execution"] = {"ready": False, "backend": "process"}
-        self.threading_info["cpu_2d_execution"] = {"ready": False, "backend": "process"}
+        self.threading_info["cpu_2d_execution"] = {"ready": False, "backend": cpu_2d_mode}
         self.threading_info["joint_measurement_execution"] = {"ready": False, "backend": "process"}
         # Pin enabled pools before starting unpinned pools, so the latter
         # inherit the remaining CPU set instead of overlapping reserved cores.
         unified_3d = bool(settings.get("unified_3d_pool", False))
-        if unified_3d:
-            specifications = [
-                ("cpu_2d", Cpu2DProcesses, settings["cpu_process_workers"], settings["cpu_process_affinity"]),
-                ("joint_measurement", JointMeasurementProcesses, settings["joint_workers"], settings["joint_affinity"]),
-            ]
-        else:
-            specifications = [
-                ("registration", RegistrationProcesses, settings["registration_workers"], settings["registration_affinity"]),
-                ("cpu_2d", Cpu2DProcesses, settings["cpu_process_workers"], settings["cpu_process_affinity"]),
-                ("joint_measurement", JointMeasurementProcesses, settings["joint_workers"], settings["joint_affinity"]),
-            ]
+        specifications = []
+        if not unified_3d:
+            specifications.append(
+                ("registration", RegistrationProcesses, settings["registration_workers"], settings["registration_affinity"])
+            )
+        if cpu_2d_mode == "process":
+            specifications.append(
+                ("cpu_2d", Cpu2DProcesses, settings["cpu_process_workers"], settings["cpu_process_affinity"])
+            )
+        specifications.append(
+            ("joint_measurement", JointMeasurementProcesses, settings["joint_workers"], settings["joint_affinity"])
+        )
         specifications.sort(key=lambda item: not item[3]["enabled"])
         try:
             reserved_main = []
@@ -417,6 +423,12 @@ class AlgorithmServer:
                     self.board.unified_3d_process = service
                     self.threading_info["registration_execution"] = dict(info)
                 self.threading_info[role+"_execution"] = info
+            if cpu_2d_mode == "thread":
+                service = InProcessCpu2D(workers=settings["postprocess_workers"])
+                self._cpu_process_order.append(service)
+                self.cpu_2d_process = service
+                self.board.cpu_2d_process = service
+                self.threading_info["cpu_2d_execution"] = dict(ready=True, **service.info)
             if os.name == "nt":
                 from algorithm.execution.cpu_partition import current_cpus
                 self.threading_info["main_cpu_ids"] = current_cpus()

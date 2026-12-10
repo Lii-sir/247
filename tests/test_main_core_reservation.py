@@ -60,15 +60,16 @@ class MainCoreReservationTests(unittest.TestCase):
                 patch('algorithm.execution.cpu_partition.current_cpus',side_effect=lambda:list(available)):
             server._configure_cpu_processes(settings)
         info=server.threading_info
-        groups={role:set(info[role+'_execution']['workers'][0]['cpu_ids'])
-                for role in ('cpu_2d','joint_measurement')}
-        groups['main']=set(info['main_cpu_ids'])
-        self.assertEqual(set(range(8)) | set(range(24,32)),groups['main'])
-        self.assertEqual(set(range(8,12)),groups['cpu_2d'])
-        self.assertEqual(set(range(12,24)),groups['joint_measurement'])
+        self.assertEqual('thread',info['cpu_2d_execution']['backend'])
+        self.assertTrue(info['cpu_2d_execution']['ready'])
+        groups={'joint_measurement':set(info['joint_measurement_execution']['workers'][0]['cpu_ids']),
+                'main':set(info['main_cpu_ids'])}
+        # 8P(0..15)+16E(16..31): main keeps 4P(0..7)+10E(22..31); unified 3D gets 4P(8..15)+6E(16..21)!
+        self.assertEqual(set(range(8)) | set(range(22,32)),groups['main'])
+        self.assertEqual(set(range(8,22)),groups['joint_measurement'])
         self.assertEqual(groups['joint_measurement'],set(info['registration_execution']['workers'][0]['cpu_ids']))
         self.assertEqual(set(range(8)),set(info['main_reserved_cpu_ids']))
-        self.assertEqual('cpu_2d',starts[0])
+        self.assertEqual(['joint_measurement'],starts)
         for role,cpus in groups.items():
             self.assertTrue(all(cpus.isdisjoint(other) for name,other in groups.items() if name!=role))
         server._stop_cpu_processes()
@@ -93,7 +94,9 @@ class MainCoreReservationTests(unittest.TestCase):
             service.close.side_effect=lambda:available.__setitem__(slice(None),list(range(32)))
             return service
         path=ROOT/'config/config.json'
-        settings=server._thread_settings(load_runtime_config(path.read_text(encoding='utf-8'),str(path)))
+        cfg=load_runtime_config(path.read_text(encoding='utf-8'),str(path))
+        cfg['common_2d']['parameters']['threading']['cpu_process_mode']='process'
+        settings=server._thread_settings(cfg)
         with patch('algorithm.execution.cpu_partition.physical_cores',return_value=cores), \
                 patch('algorithm.execution.cpu_partition.current_cpus',side_effect=lambda:list(available)), \
                 patch('algorithm.execution.processes.cpu_2d_process.Cpu2DProcesses',side_effect=create), \

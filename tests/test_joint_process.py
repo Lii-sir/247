@@ -355,14 +355,14 @@ class JointProcessStructureTests(unittest.TestCase):
                 patch('algorithm.execution.cpu_partition.physical_cores',return_value=cores), \
                 patch('algorithm.execution.cpu_partition.current_cpus',side_effect=lambda:list(available)):
             server._configure_cpu_processes(settings)
-        groups = [set(server.threading_info[role+'_execution']['workers'][0]['cpu_ids'])
-                  for role in ('cpu_2d','joint_measurement')]
-        groups.append(set(server.threading_info['main_cpu_ids']))
-        self.assertEqual([4, 20, 24], [len(group) for group in groups])
-        self.assertEqual(set(server.threading_info['registration_execution']['workers'][0]['cpu_ids']), groups[1])
+        self.assertEqual('thread', server.threading_info['cpu_2d_execution']['backend'])
+        groups = [set(server.threading_info['joint_measurement_execution']['workers'][0]['cpu_ids']),
+                  set(server.threading_info['main_cpu_ids'])]
+        self.assertEqual([20, 28], [len(group) for group in groups])
+        self.assertEqual(set(server.threading_info['registration_execution']['workers'][0]['cpu_ids']), groups[0])
         self.assertTrue(server.threading_info['joint_measurement_execution']['unified_3d_pool'])
         self.assertTrue(set(server.threading_info['main_reserved_cpu_ids']).issubset(groups[-1]))
-        self.assertEqual('cpu_2d',starts[0])
+        self.assertEqual(['joint_measurement'], starts)
         for i, group in enumerate(groups):
             self.assertTrue(all(group.isdisjoint(other) for other in groups[i+1:]))
         server._stop_cpu_processes()

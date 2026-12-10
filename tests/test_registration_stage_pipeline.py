@@ -93,6 +93,7 @@ class RegistrationSettingsTests(unittest.TestCase):
         path = ROOT / "config/config.json"
         settings = self.server._thread_settings(load_runtime_config(path.read_text(encoding="utf-8"), str(path)))
         self.assertTrue(settings["unified_3d_pool"])
+        self.assertEqual("thread", settings["cpu_process_mode"])
         self.assertEqual(10, settings["registration_workers"])
         self.assertEqual(10, settings["registration_affinity"]["physical_cores"])
         self.assertEqual(10, settings["joint_workers"])
