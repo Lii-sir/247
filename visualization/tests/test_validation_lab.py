@@ -244,6 +244,18 @@ class ValidationTests(unittest.TestCase):
         self.assertFalse(three_d['joint_affinity']['enabled'])
         self.assertEqual(three_d['main_reserved_physical_cores'],0)
 
+        # Unified 3D pool + thread 2D mode only needs main(4) + unified_3d(10) = 14 cores (fits 24-core 14900KF)
+        unified_cfg={'common_2d':{'parameters':{'threading':{'cpu_process_mode':'thread',
+            'cpu_process_affinity':{'enabled':True,'physical_cores':2}}}},
+            'common_3d':{'parameters':{'threading':{'unified_3d_pool':True,'main_reserved_physical_cores':4,
+            'registration_affinity':{'enabled':True,'physical_cores':10},
+            'joint_affinity':{'enabled':True,'physical_cores':10}}}}}
+        cores24=[{'logical_cpus':[i],'efficiency_class':0} for i in range(24)]
+        with patch.object(lab.os,'name','nt'), patch('algorithm.execution.cpu_partition.physical_cores',return_value=cores24), \
+                patch('algorithm.execution.cpu_partition.current_cpus',return_value=list(range(24))):
+            self.assertIsNone(lab.fit_manual_affinity(unified_cfg))
+        self.assertTrue(unified_cfg['common_3d']['parameters']['threading']['joint_affinity']['enabled'])
+
     def test_two_d_mode_does_not_mutate_or_require_depth_calibration(self):
         runner,clients=self.make_runner();self.addCleanup(runner.close)
         cfg=json.loads(init_request()['config_text'])

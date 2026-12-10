@@ -121,9 +121,14 @@ def fit_manual_affinity(config):
         return None
     two_d = config.get("common_2d", {}).get("parameters", {}).get("threading", {})
     three_d = config["common_3d"]["parameters"].get("threading", {})
-    affinity = [settings[key] for settings, key in (
-        (two_d, "cpu_process_affinity"), (three_d, "registration_affinity"), (three_d, "joint_affinity"))
-        if isinstance(settings.get(key), dict) and settings[key].get("enabled") is True]
+    active_groups = []
+    if two_d.get("cpu_process_mode", "process") == "process":
+        active_groups.append((two_d, "cpu_process_affinity"))
+    if not three_d.get("unified_3d_pool", False):
+        active_groups.append((three_d, "registration_affinity"))
+    active_groups.append((three_d, "joint_affinity"))
+    affinity = [settings[key] for settings, key in active_groups
+                if isinstance(settings.get(key), dict) and settings[key].get("enabled") is True]
     if not affinity:
         return None
     from algorithm.execution.cpu_partition import current_cpus, physical_cores
@@ -134,8 +139,10 @@ def fit_manual_affinity(config):
     required += sum(group.get("physical_cores", 0) for group in affinity)
     if required <= available:
         return None
-    for group in affinity:
-        group["enabled"] = False
+    for settings, key in ((two_d, "cpu_process_affinity"), (three_d, "registration_affinity"), (three_d, "joint_affinity")):
+        group = settings.get(key)
+        if isinstance(group, dict) and group.get("enabled") is True:
+            group["enabled"] = False
     three_d["main_reserved_physical_cores"] = 0
     return f"本机可用物理核 {available} 个，正式配置需要 {required} 个。本次手动验证使用不绑核的进程池。"
 
