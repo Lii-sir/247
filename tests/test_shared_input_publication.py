@@ -10,7 +10,7 @@ import numpy as np
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'python'))
-from algorithm.execution.processes.registration_process import SharedBoardInputs
+from algorithm.execution.processes.registration_process import SharedBoardInputs, SharedMemoryPool
 
 
 class SharedPublicationTests(unittest.TestCase):
@@ -87,6 +87,78 @@ class SharedPublicationTests(unittest.TestCase):
         self.assertEqual({},owner._blocks)
         for name in names:
             with self.assertRaises(FileNotFoundError):SharedMemory(name=name)
+
+
+class SharedMemoryPoolTests(unittest.TestCase):
+    def test_pool_reuses_prefaulted_blocks_across_boards_and_unlinks_on_close(self):
+        pool = SharedMemoryPool(max_blocks=4, max_bytes=16 * 1024 * 1024, min_bytes=65536)
+        self.addCleanup(pool.close)
+        arr1 = np.full((256, 512), 7, dtype=np.uint8)
+        arr2 = np.full((256, 512), 42, dtype=np.uint8)
+
+        first = SharedBoardInputs(memory_pool=pool)
+        first.acquire()
+        desc1 = first.prepare_named({"src": arr1})["src"]
+        first.close()
+        first.release()
+        self.assertEqual(1, pool.stats()["pooled_blocks"])
+        self.assertEqual(0, pool.stats()["hits"])
+        self.assertEqual(1, pool.stats()["misses"])
+
+        second = SharedBoardInputs(memory_pool=pool)
+        second.acquire()
+        desc2 = second.prepare_named({"src": arr2})["src"]
+        self.assertEqual(desc1["name"], desc2["name"])
+        self.assertEqual(1, pool.stats()["hits"])
+        reader = SharedMemory(name=desc2["name"])
+        try:
+            view = np.ndarray(arr2.shape, dtype=arr2.dtype, buffer=reader.buf)
+            np.testing.assert_array_equal(arr2, view)
+            del view
+        finally:
+            reader.close()
+        second.close()
+        second.release()
+
+        pool.close()
+        self.assertEqual(0, pool.stats()["pooled_blocks"])
+        with self.assertRaises(FileNotFoundError):
+            SharedMemory(name=desc2["name"])
+
+    def test_small_blocks_and_discarded_owners_are_not_pooled(self):
+        pool = SharedMemoryPool(max_blocks=4, max_bytes=16 * 1024 * 1024, min_bytes=65536)
+        self.addCleanup(pool.close)
+        small = np.ones((4, 4), dtype=np.uint8)
+        owner = SharedBoardInputs(memory_pool=pool)
+        owner.acquire()
+        small_name = owner.prepare_named({"tiny": small})["tiny"]["name"]
+        owner.close()
+        owner.release()
+        self.assertEqual(0, pool.stats()["pooled_blocks"])
+        with self.assertRaises(FileNotFoundError):
+            SharedMemory(name=small_name)
+
+        large = np.ones((256, 512), dtype=np.uint8)
+        failed = SharedBoardInputs(memory_pool=pool)
+        failed.acquire()
+        large_name = failed.prepare_named({"big": large})["big"]["name"]
+        failed.close(discard=True)
+        failed.release()
+        self.assertEqual(0, pool.stats()["pooled_blocks"])
+        with self.assertRaises(FileNotFoundError):
+            SharedMemory(name=large_name)
+
+    def test_pool_close_before_lease_release_still_unlinks_handle(self):
+        pool = SharedMemoryPool(max_blocks=4, max_bytes=16 * 1024 * 1024, min_bytes=65536)
+        owner = SharedBoardInputs(memory_pool=pool)
+        owner.acquire()
+        name = owner.prepare_named({"big": np.ones((256, 512), dtype=np.uint8)})["big"]["name"]
+        owner.close()
+        pool.close()
+        # Handle still alive until active lease releases
+        owner.release()
+        with self.assertRaises(FileNotFoundError):
+            SharedMemory(name=name)
 
 
 if __name__=='__main__':unittest.main()

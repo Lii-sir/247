@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from algorithm.application.board.board_depth import piece_depth_geometry
 from algorithm.application.board.board_results import piece_3d_response, skipped_3d_piece
 from algorithm.runtime.timing import timing_context, measure, record_duration, timed_call, note, PipelineTimings
-from algorithm.execution.processes.registration_process import SharedBoardInputs, JointSharedInputs
+from algorithm.execution.processes.registration_process import SharedBoardInputs, JointSharedInputs, SharedMemoryPool
 
 
 @dataclass
@@ -61,6 +61,7 @@ class BoardPipeline:
         self._terminal_boards: OrderedDict[str, _Board] = OrderedDict()
         self._terminal_board_limit = max(16, max_pending_boards * 4)
         self._joint_jobs = set()
+        self._shm_pool = SharedMemoryPool()
 
     def _track_joint_job(self, future):
         with self._lock:
@@ -212,7 +213,7 @@ class BoardPipeline:
                 previous_masks = state.mask_inputs.get(piece_id)
                 if previous_masks is not None:
                     previous_masks.close()
-                mask_inputs = state.mask_inputs[piece_id] = SharedBoardInputs()
+                mask_inputs = state.mask_inputs[piece_id] = SharedBoardInputs(memory_pool=self._shm_pool)
                 state.entries.pop(piece_id, None)
                 state.reg_ready.pop(piece_id, None)
                 # Re-running 2D explicitly starts a new generation for this
@@ -235,7 +236,7 @@ class BoardPipeline:
                     masks = self._take_piece_cache(state, piece_id)
                     if masks is not None:
                         try:
-                            masks.close()
+                            masks.close(discard=True)
                         except Exception as cleanup_error:
                             exc = RuntimeError(f"{exc}. Shared mask cleanup failed: {cleanup_error}")
                     # Preserve the existing matching-3D skip contract after a
@@ -508,7 +509,10 @@ class BoardPipeline:
                 state = self._board(board_id)
                 if piece_id in state.piece_requests:
                     raise ValueError("a 3D submission is already pending for this piece")
-                job = state.piece_requests[piece_id] = _PieceRequest(req, geometry, correction)
+                job = state.piece_requests[piece_id] = _PieceRequest(
+                    req, geometry, correction,
+                    registration_inputs=SharedBoardInputs(memory_pool=self._shm_pool),
+                )
                 self._start_piece_if_ready(state, piece_id)
                 self._maybe_start_early_registration(state, piece_id)
         except (ValueError, TypeError) as exc:
@@ -834,6 +838,7 @@ class BoardPipeline:
         with self._lock:
             for state in [*self._boards.values(), *self._terminal_boards.values()]:
                 self._terminate(state, self._failure(state.board_id, "server_closed", "detector is shutting down"))
+        self._shm_pool.close()
 
     @property
     def has_pending(self):

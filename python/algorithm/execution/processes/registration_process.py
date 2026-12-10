@@ -17,14 +17,126 @@ from algorithm.execution.workers import registration_worker
 _spawn_lock = threading.Lock()
 
 
+class SharedMemoryPool:
+    """Bounded pool of pre-faulted SharedMemory blocks reused across boards.
+
+    On Windows, allocating and zero-faulting fresh SharedMemory blocks (64MB depth
+    + 10x 5MB/1.8MB registration masks) costs ~58ms per board. Returning released
+    blocks (>= min_bytes) to a bounded bucketed pool avoids CreateFileMapping and
+    OS zero-page faults on subsequent boards while keeping cleanup deterministic.
+    """
+
+    def __init__(self, *, max_blocks=64, max_bytes=320 * 1024 * 1024, min_bytes=65536):
+        self._lock = threading.Lock()
+        self._max_blocks = int(max_blocks)
+        self._max_bytes = int(max_bytes)
+        self._min_bytes = int(min_bytes)
+        self._buckets: dict[int, list[SharedMemory]] = {}
+        self._total_blocks = 0
+        self._total_bytes = 0
+        self._hits = 0
+        self._misses = 0
+        self._closed = False
+
+    @staticmethod
+    def _bucket_size(needed: int) -> int:
+        if needed <= 1024 * 1024:
+            return (needed + 65535) & ~65535
+        return (needed + 4095) & ~4095
+
+    @staticmethod
+    def _destroy(handle: SharedMemory) -> None:
+        try:
+            handle.close()
+        finally:
+            try:
+                handle.unlink()
+            except FileNotFoundError:
+                pass
+
+    def acquire(self, needed: int) -> SharedMemory:
+        needed = max(1, int(needed))
+        if needed < self._min_bytes:
+            return SharedMemory(create=True, size=needed)
+        alloc = self._bucket_size(needed)
+        with self._lock:
+            if not self._closed:
+                bucket = self._buckets.get(alloc)
+                if bucket:
+                    handle = bucket.pop()
+                    self._total_blocks -= 1
+                    self._total_bytes -= handle.size
+                    self._hits += 1
+                    return handle
+            self._misses += 1
+        return SharedMemory(create=True, size=alloc)
+
+    def release(self, handle: SharedMemory) -> None:
+        size = handle.size
+        if size >= self._min_bytes:
+            with self._lock:
+                if (not self._closed
+                        and self._total_blocks < self._max_blocks
+                        and self._total_bytes + size <= self._max_bytes):
+                    self._buckets.setdefault(size, []).append(handle)
+                    self._total_blocks += 1
+                    self._total_bytes += size
+                    return
+        self._destroy(handle)
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            handles = [h for bucket in self._buckets.values() for h in bucket]
+            self._buckets.clear()
+            self._total_blocks = 0
+            self._total_bytes = 0
+        errors = []
+        for handle in handles:
+            try:
+                self._destroy(handle)
+            except Exception as error:
+                errors.append(error)
+        if errors:
+            raise RuntimeError("shared-memory pool cleanup failed: " + str(errors[0]))
+
+    def stats(self) -> dict:
+        with self._lock:
+            return dict(
+                pooled_blocks=self._total_blocks,
+                pooled_bytes=self._total_bytes,
+                hits=self._hits,
+                misses=self._misses,
+            )
+
+
 class SharedBoardInputs:
     """One owner plus in-flight leases. Unlink only after actual child completion."""
-    def __init__(self):
+    def __init__(self, *, memory_pool: SharedMemoryPool | None = None):
         self._lock = threading.RLock()
         self._blocks = {}
         self._key_locks = {}
         self._closed = False
+        self._discard = False
         self._leases = 0
+        self._memory_pool = memory_pool
+
+    def _alloc(self, size: int) -> SharedMemory:
+        if self._memory_pool is not None:
+            return self._memory_pool.acquire(size)
+        return SharedMemory(create=True, size=size)
+
+    def _free(self, handle: SharedMemory, *, discard: bool = False) -> None:
+        if self._memory_pool is not None and not discard and not self._discard:
+            self._memory_pool.release(handle)
+            return
+        try:
+            handle.close()
+        finally:
+            try:
+                handle.unlink()
+            except FileNotFoundError:
+                pass
 
     def acquire(self):
         with self._lock:
@@ -39,9 +151,11 @@ class SharedBoardInputs:
             self._leases -= 1
             self._cleanup()
 
-    def close(self):
+    def close(self, *, discard: bool = False):
         with self._lock:
             self._closed = True
+            if discard:
+                self._discard = True
             self._cleanup()
 
     def _cleanup(self):
@@ -54,16 +168,9 @@ class SharedBoardInputs:
             if handle is None:
                 continue
             try:
-                handle.close()
+                self._free(handle)
             except Exception as error:
                 errors.append(error)
-            finally:
-                try:
-                    handle.unlink()
-                except FileNotFoundError:
-                    pass
-                except Exception as error:
-                    errors.append(error)
         if errors:
             raise RuntimeError("registration shared-memory cleanup failed: "+str(errors[0]))
 
@@ -102,7 +209,7 @@ class SharedBoardInputs:
                     if not isinstance(source, np.ndarray) or source.ndim != 2 or not source.size or source.dtype.kind not in kinds:
                         raise ValueError(f"registration {name} must be a nonempty 2D integer array")
                     # Allocate 4 trailing zero bytes so native AVX2 4-byte gathers can read source in-place.
-                    handle = SharedMemory(create=True, size=source.nbytes + 4)
+                    handle = self._alloc(source.nbytes + 4)
                     try:
                         target = np.ndarray(source.shape, dtype=source.dtype, buffer=handle.buf)
                         try:
@@ -116,10 +223,7 @@ class SharedBoardInputs:
                                 raise RuntimeError("board shared inputs have been released")
                             existing = self._blocks[key] = (handle, descriptor, id(source))
                     except BaseException:
-                        try:
-                            handle.close()
-                        finally:
-                            handle.unlink()
+                        self._free(handle, discard=True)
                         raise
                 handle, descriptor, identity = existing
                 if handle is not None and identity != id(source):
@@ -163,7 +267,7 @@ class SharedBoardInputs:
                     views.append((offset, height, width, source.dtype, source[y:y + height, x:x + width]))
                     offset += height * width * itemsize
                 total_bytes = max(1, offset)
-                handle = SharedMemory(create=True, size=total_bytes)
+                handle = self._alloc(total_bytes)
                 try:
                     for byte_offset, height, width, dtype, patch in views:
                         target = np.ndarray((height, width), dtype=dtype, buffer=handle.buf, offset=byte_offset)
@@ -177,10 +281,7 @@ class SharedBoardInputs:
                             raise RuntimeError("board shared inputs have been released")
                         existing = self._blocks[key] = (handle, descriptor, signature)
                 except BaseException:
-                    try:
-                        handle.close()
-                    finally:
-                        handle.unlink()
+                    self._free(handle, discard=True)
                     raise
             handle, descriptor, identity = existing
             if identity != signature:
