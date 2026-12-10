@@ -1278,21 +1278,9 @@ function renderRequestTimes(table, timings, pitch) {
   table.hidden = !timings?.length;
   table.replaceChildren();
   if (table.hidden) return;
-  const hasPitchBreakdown =
-    pitch &&
-    timings.some(
-      t =>
-        t.pitchTimings &&
-        (Number.isFinite(t.pitchTimings.depth_png_decode_ms) ||
-          Number.isFinite(t.pitchTimings.pitch_piece_ms)),
-    );
   const header = document.createElement('thead'),
     columns = document.createElement('tr');
-  const names = hasPitchBreakdown
-    ? ['片号', 'PNG解码', 'Pitch矫正', 'Pitch 就绪', '3D 提交', '3D 返回']
-    : pitch
-    ? ['片号', 'Pitch 就绪', '3D 提交', '3D 返回']
-    : ['片号', '提交时间', '收到结果'];
+  const names = pitch ? ['片号', 'Pitch 就绪', '3D 提交', '3D 返回'] : ['片号', '提交时间', '收到结果'];
   for (const name of names) {
     const cell = document.createElement('th');
     cell.scope = 'col';
@@ -1323,27 +1311,33 @@ function renderRequestTimes(table, timings, pitch) {
       ? '读取失败'
       : '—';
     const values = [timing.piece_id];
-    if (hasPitchBreakdown) {
-      const pt = timing.pitchTimings;
-      values.push(
-        pt && Number.isFinite(pt.depth_png_decode_ms) ? pt.depth_png_decode_ms.toFixed(1) + 'ms' : '—',
-        pt && Number.isFinite(pt.pitch_piece_ms)
-          ? pt.pitch_piece_ms.toFixed(1) +
-            'ms' +
-            (Number.isFinite(pt.pitch_board_elapsed_ms) ? ' (累计' + pt.pitch_board_elapsed_ms.toFixed(1) + 'ms)' : '')
-          : '—',
-      );
-    }
     if (pitch) values.push(Number.isFinite(timing.pitchReadyAt) ? requestClock.format(timing.pitchReadyAt * 1000) : '—');
     values.push(submitted, received);
-    for (const value of values) {
+    for (let i = 0; i < values.length; i++) {
       const cell = document.createElement('td');
-      cell.textContent = String(value);
+      cell.textContent = String(values[i]);
+      if (pitch && i === 1 && timing.pitchTimings) {
+        const pt = timing.pitchTimings;
+        cell.title =
+          `深度PNG解码 ${pt.depth_png_decode_ms.toFixed(1)}ms · ` +
+          `单片Pitch ${pt.pitch_piece_ms.toFixed(1)}ms · ` +
+          `整板Pitch累计 ${pt.pitch_board_elapsed_ms.toFixed(1)}ms`;
+      }
       row.append(cell);
     }
     body.append(row);
   }
   table.append(header, body);
+}
+
+function summarizePitchTimings(timings) {
+  const ready = (timings || []).map(t => t.pitchTimings).filter(pt => pt && Number.isFinite(pt.depth_png_decode_ms));
+  if (!ready.length) return '';
+  const decodeMs = ready[0].depth_png_decode_ms;
+  const pieceTimes = ready.map(pt => pt.pitch_piece_ms).filter(Number.isFinite);
+  const boardMax = Math.max(...ready.map(pt => pt.pitch_board_elapsed_ms).filter(Number.isFinite), 0);
+  const avgPiece = pieceTimes.length ? pieceTimes.reduce((a, b) => a + b, 0) / pieceTimes.length : 0;
+  return `PNG解码 ${decodeMs.toFixed(1)}ms · Pitch矫正 ${boardMax.toFixed(1)}ms（均 ${avgPiece.toFixed(1)}ms/片）`;
 }
 
 function updateWorkflow() {
@@ -1373,6 +1367,11 @@ function updateWorkflow() {
     const footer = document.createElement('div');
     footer.className = 'flow-footer';
     const times = isDelay || isPitchStart ? null : document.createElement('table');
+    const pitchBar = isDelay || isPitchStart ? null : document.createElement('div');
+    if (pitchBar) {
+      pitchBar.className = 'pitch-timing-bar';
+      pitchBar.hidden = true;
+    }
     if (times) {
       times.className = 'node-request-times';
       times.setAttribute('aria-label', '各片请求时间');
@@ -1395,6 +1394,11 @@ function updateWorkflow() {
         const pitch = node.mode === pitchMode;
         times.className = pitch ? 'node-request-times pitch-request-times' : 'node-request-times';
         renderRequestTimes(times, node.requestTimes, pitch);
+        if (pitchBar) {
+          const text = pitch ? summarizePitchTimings(node.requestTimes) : '';
+          pitchBar.textContent = text;
+          pitchBar.hidden = !text;
+        }
       }
     };
     let description;
@@ -1444,6 +1448,7 @@ function updateWorkflow() {
     footer.append(state, execute, duplicate, remove);
     card.append(grip, description, footer);
     if (times) card.append(times);
+    if (pitchBar) card.append(pitchBar);
     $('flowNodes').append(card);
   }
   refreshWorkflowControls();

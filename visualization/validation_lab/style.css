@@ -749,6 +749,15 @@ td button:hover { color: var(--danger); }
 .node-request-times tr:last-child td { border-bottom: 0; }
 .pitch-request-times th:first-child { width: 28px; }
 .pitch-request-times th, .pitch-request-times td { padding-inline: 2px; font-size: 9px; }
+.pitch-timing-bar {
+  padding: 5px 10px;
+  border-top: 1px solid #f1f5f7;
+  background: #f8fafc;
+  color: #334155;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+}
 
 /* Report Panel & Fullscreen */
 .report-panel {
