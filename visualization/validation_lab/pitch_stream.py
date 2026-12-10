@@ -7,8 +7,8 @@ import threading
 import time
 from typing import Callable
 
+import cv2
 import numpy as np
-from PIL import Image
 
 from algorithm.vision3d.depth.depth_preprocessing import DepthPreprocessor
 from algorithm.vision3d.depth.segment import SegmentationConfig, segment_depth_image
@@ -20,6 +20,9 @@ class PreparedPiece:
     correction: dict
     ready_at: float
     profile: tuple
+    depth_decode_ms: float = 0.0
+    pitch_piece_ms: float = 0.0
+    pitch_board_elapsed_ms: float = 0.0
 
 
 @dataclass
@@ -109,22 +112,36 @@ class PitchPreparations:
     @staticmethod
     def _prepare(scan, path, segmentation, settings):
         try:
-            with Image.open(path) as image:
-                if image.format != "PNG" or image.mode not in {"I", "I;16", "I;16B", "I;16L"}:
-                    raise ValueError("3D须为原始16位单通道深度PNG")
-                raw = np.asarray(image, dtype=np.uint16)
+            decode_started = time.perf_counter()
+            raw_bytes = Path(path).read_bytes()
+            if not raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+                raise ValueError("3D须为原始16位单通道深度PNG")
+            raw = cv2.imdecode(np.frombuffer(raw_bytes, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+            if raw is None or raw.ndim != 2 or raw.dtype != np.uint16:
+                raise ValueError("3D须为原始16位单通道深度PNG")
+            depth_decode_ms = (time.perf_counter() - decode_started) * 1000.0
+            pitch_board_started = time.perf_counter()
             pieces = segment_depth_image(raw, segmentation)
             with DepthPreprocessor(settings) as processor:
                 for piece in pieces:
                     if scan.cancelled.is_set():
                         raise RuntimeError("整板深度准备已停止")
                     # Match the DLL's full-width, piece-local projection.
+                    piece_started = time.perf_counter()
                     source = raw[piece["y1"]:piece["y2"], :]
                     pixels, correction = processor.prepare(source)
                     if pixels is source:
                         pixels = pixels.copy()
+                    now_perf = time.perf_counter()
+                    pitch_piece_ms = (now_perf - piece_started) * 1000.0
+                    pitch_board_elapsed_ms = (now_perf - pitch_board_started) * 1000.0
                     scan.pieces[piece["piece_id"]].set_result(
-                        PreparedPiece(pixels, correction, time.time(), scan.key[-2:]))
+                        PreparedPiece(
+                            pixels, correction, time.time(), scan.key[-2:],
+                            depth_decode_ms=depth_decode_ms,
+                            pitch_piece_ms=pitch_piece_ms,
+                            pitch_board_elapsed_ms=pitch_board_elapsed_ms,
+                        ))
         except Exception as error:
             for future in scan.pieces.values():
                 if not future.done():

@@ -279,19 +279,29 @@ def mapped_depth_piece(stack, depth, piece_id, correction):
                 data_size=len(raw), image_width=width, image_height=height, pitch_correction=correction)
 
 
-def split_depth_sample(path, config, preprocessor):
+def split_depth_sample(path, config, preprocessor, *, timings=None):
     """Prepare a sample scan on the calling side before sending per-piece requests."""
+    import cv2
     import numpy as np
     from algorithm.runtime.config import feature_parameters
     from algorithm.vision3d.depth.segment import SegmentationConfig, segment_depth_image
 
-    with Image.open(path) as image:
-        if image.format != "PNG" or image.mode not in {"I", "I;16", "I;16B", "I;16L"}:
-            raise ValueError("3D须为原始16位单通道深度PNG")
-        pixels = np.asarray(image, dtype=np.uint16).copy()
+    decode_started = time.perf_counter()
+    raw_bytes = Path(path).read_bytes()
+    if not raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("3D须为原始16位单通道深度PNG")
+    pixels = cv2.imdecode(np.frombuffer(raw_bytes, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+    if pixels is None or pixels.ndim != 2 or pixels.dtype != np.uint16:
+        raise ValueError("3D须为原始16位单通道深度PNG")
+    decode_ms = (time.perf_counter() - decode_started) * 1000.0
+    pitch_started = time.perf_counter()
     corrected, metadata = preprocessor.prepare(pixels)
+    pitch_ms = (time.perf_counter() - pitch_started) * 1000.0
     pieces = segment_depth_image(corrected, SegmentationConfig.from_dict(
         feature_parameters(config, "segmentation_3d")))
+    if timings is not None:
+        timings["depth_png_decode_ms"] = round(decode_ms, 3)
+        timings["pitch_correct_ms"] = round(pitch_ms, 3)
     return corrected, {piece["piece_id"]: piece for piece in pieces}, metadata
 
 
@@ -325,6 +335,8 @@ def save_timing_csv(envelope: dict, path: Path) -> None:
         collect("2d", reply.get("piece_id"), reply.get("timings"))
     response = envelope.get("response", {})
     piece = response.get("results_piece")
+    if envelope.get("pitch_timings"):
+        collect("pitch_prepare", response.get("piece_id", ""), envelope.get("pitch_timings"))
     collect("2d" if response.get("results_2d") else "3d_piece" if piece else "board",
             response.get("piece_id", ""), response.get("timings"))
     for piece in ([piece] if piece else response.get("results_board", {}).get("pieces", [])):
@@ -343,8 +355,11 @@ def detect_batch(client: ProtocolClient, args, paths: list[Path], depth: Path,
     started = None
     prepared_at = time.perf_counter()
 
+    prepare_timings = {}
     try:
-        corrected, geometry, correction = split_depth_sample(depth, config, pitch_preprocessor)
+        corrected, geometry, correction = split_depth_sample(
+            depth, config, pitch_preprocessor, timings=prepare_timings,
+        )
         elapsed_prepare = (time.perf_counter() - prepared_at) * 1000
 
         def inspect_one(item):
@@ -399,6 +414,7 @@ def detect_batch(client: ProtocolClient, args, paths: list[Path], depth: Path,
         envelope["benchmark"] = {
             "batch_wall_ms": elapsed,
             "input_prepare_ms": elapsed_prepare if started is not None else 0.,
+            **prepare_timings,
             "request_window_ms": (max(item["received_ms"] for item in entries)
                                   - min(item["sent_ms"] for item in entries)) if entries else None,
             "two_d_latency": summarize_2d_latency(entries, expected_count=len(paths)),

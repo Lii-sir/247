@@ -457,6 +457,11 @@ class Runner:
         if prepared_piece is not None:
             asset = folder / "piece-depth.png"
             envelope["pitch_ready_at"] = prepared_piece.ready_at
+            envelope["pitch_timings"] = {
+                "depth_png_decode_ms": round(prepared_piece.depth_decode_ms, 3),
+                "pitch_piece_ms": round(prepared_piece.pitch_piece_ms, 3),
+                "pitch_board_elapsed_ms": round(prepared_piece.pitch_board_elapsed_ms, 3),
+            }
             try:
                 Image.fromarray(prepared_piece.pixels).save(asset)
                 envelope.update(image_3d=str(asset), image_3d_preprocessed=True)
